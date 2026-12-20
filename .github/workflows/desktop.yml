@@ -1,0 +1,37 @@
+﻿name: Desktop checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, ubuntu-24.04, ubuntu-24.04-arm, ubuntu-26.04, ubuntu-26.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: X11 and OpenGL headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxrandr-dev libxi-dev libgl-dev libgl1-mesa-dri libglu1-mesa-dev libxcursor-dev libxinerama-dev libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols xvfb xauth
+          python3 -B -m unittest discover -s linux
+      - name: Build raylib 5.5
+        run: |
+          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git "$RUNNER_TEMP/raylib"
+          test "$(git -C "$RUNNER_TEMP/raylib" rev-parse HEAD)" = c1ab645ca298a2801097931d1079b10ff7eb9df8
+          cmake -S "$RUNNER_TEMP/raylib" -B "$RUNNER_TEMP/build" -DBUILD_SHARED_LIBS=ON -DBUILD_EXAMPLES=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/local" -DGLFW_BUILD_WAYLAND="$([ "$RUNNER_OS" = Linux ] && echo ON || echo OFF)"
+          cmake --build "$RUNNER_TEMP/build" --parallel 3
+          cmake --install "$RUNNER_TEMP/build"
+          echo "RUSTFLAGS=-L native=$RUNNER_TEMP/local/lib" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/local/lib" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$RUNNER_TEMP/local/lib" >> "$GITHUB_ENV"
+      - run: cargo test --locked --offline
+      - run: cargo build --release --locked --offline
+      - name: Linux window test
+        if: runner.os == 'Linux'
+        run: |
+          touch "$RUNNER_TEMP/snapshot-start"
+          timeout 60s xvfb-run -a ./target/release/crownsoid --snapshot 4
+          test -s preview.png && test preview.png -nt "$RUNNER_TEMP/snapshot-start"

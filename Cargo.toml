@@ -1,0 +1,12 @@
+[package]
+name = "crownsoid"
+version = "0.1.13"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+json = { path = "vendor/json-0.12.4" }
+qrcodegen = { path = "vendor/qrcodegen-1.8.0" }
+
+
+

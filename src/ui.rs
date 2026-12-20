@@ -1,0 +1,795 @@
+use super::*;
+pub struct Theme {
+    pub regular: Font,
+    pub bold: Font,
+    pub art: Texture,
+}
+const EDGE: u32 = 0x1b2636;
+const SIDE: u32 = 0x0c131c;
+const BORDER: u32 = 0x223044;
+const CARD_HI: u32 = 0x172436;
+const SUB: u32 = 0xb8c7dc;
+const ACCENT_BG: u32 = 0x12332e;
+const MUTED: u32 = 0x647892;
+const DANGER_BG: u32 = 0x381a1e;
+const DANGER_FG: u32 = 0xff9b93;
+const FULL: usize = 8;
+const EXIT: usize = 9;
+const QR: usize = 10;
+const LOCK: usize = 11;
+const NEXT: usize = 12;
+const REFRESH: usize = 13;
+const PAD: usize = 14;
+const BACK: usize = 15;
+#[cfg(windows)]
+const EXTERNAL: usize = 16;
+
+fn line(x: f32, y: f32, x2: f32, y2: f32, w: f32, c: u32) {
+    unsafe { DrawLineEx(V(x, y), V(x2, y2), w, rgb(c)) }
+}
+fn surface(r: Rect, radius: f32, color: u32) {
+    let min_side = r.2.min(r.3).max(1.);
+    let round = (2. * radius / min_side).clamp(0., 1.);
+    unsafe { DrawRectangleRounded(r, round, 10, rgb(color)) }
+}
+pub fn bordered(r: Rect, radius: f32, fill: u32, border: u32, stroke: f32) {
+    surface(
+        Rect(r.0 - stroke, r.1 - stroke, r.2 + 2. * stroke, r.3 + 2. * stroke),
+        radius + stroke,
+        border,
+    );
+    surface(r, radius, fill);
+}
+fn icon(kind: usize, x: f32, y: f32, c: u32) {
+    let l = |a: f32, b: f32, d: f32, e: f32| line(x + a, y + b, x + d, y + e, 1.7, c);
+    let path = |ps: &[(f32, f32)]| {
+        for p in ps.windows(2) {
+            l(p[0].0, p[0].1, p[1].0, p[1].1)
+        }
+    };
+    let ring = |i: f32, j: f32, r: f32, s: f32, e: f32| unsafe {
+        DrawRing(V(x + i, y + j), r - 1.7, r, s, e, 32, rgb(c))
+    };
+    let dot =
+        |i: f32, j: f32, r: f32| unsafe { DrawCircle((x + i) as i32, (y + j) as i32, r, rgb(c)) };
+    match kind {
+        LIBRARY => {
+            for (i, j) in [(2., 2.), (12., 2.), (2., 12.), (12., 12.)] {
+                path(&[
+                    (i, j - 0.7),
+                    (i, j + 6.),
+                    (i + 6., j + 6.),
+                    (i + 6., j),
+                    (i - 0.7, j),
+                ])
+            }
+        }
+        MY => {
+            l(2., 3., 2., 18.);
+            l(6., 3., 6., 18.);
+            l(10., 5., 10., 18.);
+            l(14., 3., 18., 18.)
+        }
+        INSTALL => {
+            l(10., 1., 10., 13.);
+            path(&[(5., 8.), (10., 13.), (15., 8.)]);
+            path(&[(2., 13.), (2., 18.), (18., 18.), (18., 13.)])
+        }
+        SETTINGS => {
+            for (i, j) in [(6., 5.), (14., 15.)] {
+                l(1., j, i - 2., j);
+                l(i + 2., j, 19., j);
+                ring(i, j, 3.6, 0., 360.)
+            }
+        }
+        ACCOUNT => {
+            ring(10., 5., 4.5, 0., 360.);
+            ring(10., 19., 8., 185., 355.)
+        }
+        FULL => {
+            for (i, j, dx, dy) in [
+                (2., 2., 1., 1.),
+                (18., 2., -1., 1.),
+                (18., 18., -1., -1.),
+                (2., 18., 1., -1.),
+            ] {
+                path(&[(i, j + dy * 5.), (i, j), (i + dx * 5., j)])
+            }
+        }
+        EXIT => {
+            ring(10., 11., 8.5, -62., 242.);
+            l(10., 0., 10., 10.)
+        }
+        QR => {
+            for (i, j) in [(1., 1.), (12., 1.), (1., 12.)] {
+                path(&[
+                    (i, j - 0.8),
+                    (i, j + 6.),
+                    (i + 6., j + 6.),
+                    (i + 6., j),
+                    (i - 0.8, j),
+                ]);
+                dot(i + 3., j + 3., 1.)
+            }
+            l(12., 11., 12., 16.);
+            l(16., 11., 16., 14.);
+            l(15., 18., 19., 18.);
+            l(19., 14., 19., 18.);
+        }
+        LOCK => {
+            ring(10., 8., 5.2, 180., 360.);
+            path(&[(3.8, 8.), (3.8, 18.), (16.2, 18.), (16.2, 8.), (3., 8.)]);
+            dot(10., 13., 1.3)
+        }
+        #[cfg(windows)]
+        EXTERNAL => {
+            path(&[(9., 4.), (2., 4.), (2., 18.), (16., 18.), (16., 11.)]);
+            path(&[(11., 2.), (18., 2.), (18., 9.)]);
+            l(18., 2., 8., 12.);
+        }
+        NEXT => path(&[(7., 5.), (12., 10.), (7., 15.)]),
+        BACK => path(&[(13., 5.), (8., 10.), (13., 15.)]),
+        REFRESH => {
+            ring(10., 10., 8., -30., 288.);
+            path(&[(13., 6.), (18., 6.), (18., 1.)])
+        }
+        PAD => {
+            path(&[
+                (1., 16.),
+                (3., 4.),
+                (17., 4.),
+                (19., 16.),
+                (15., 16.),
+                (12., 13.),
+                (8., 13.),
+                (5., 16.),
+                (1., 16.),
+            ]);
+            l(4., 9., 9., 9.);
+            l(6.5, 6.5, 6.5, 11.5);
+            dot(14., 8., 1.);
+            dot(16., 10., 1.)
+        }
+        _ => (),
+    }
+}
+fn brand(t: &Theme) {
+    unsafe {
+        for (a, b, c) in [
+            (V(29., 34.), V(33., 53.), V(47., 47.)),
+            (V(47., 30.), V(33., 53.), V(61., 53.)),
+            (V(65., 34.), V(47., 47.), V(61., 53.)),
+        ] {
+            DrawTriangle(a, b, c, rgb(MINT))
+        }
+    }
+    surface(Rect(34., 56., 26., 3.), 1.5, MINT);
+    label(t.bold, "Crownsoid", 76., 28., 27., WHITE);
+    let dot_x = 76. + width(t.bold, "Crownsoid", 27.) + 6.;
+    unsafe { DrawCircle(dot_x as i32, 48, 3.2, rgb(MINT)) }
+}
+fn small(f: Font, s: &str, x: f32, y: f32) {
+    label(f, s, x, y, 14., MUTED)
+}
+fn footer(a: &App, t: &Theme) {
+    line(274., 620., 1082., 620., 1., EDGE);
+    let mut x = 285.;
+    if a.gamepad {
+        icon(PAD, x, 649., MINT);
+        x += 34.;
+    }
+    let keys = control_hint(a.gamepad);
+    for (key, hint) in keys.into_iter().zip(["Gez", "Seç", "Geri"]) {
+        let w = width(t.bold, key, 15.) + 18.;
+        bordered(Rect(x, 646., w, 26.), 6., 0x141d2a, BORDER, 1.);
+        label(t.bold, key, x + 9., 650., 15., SUB);
+        label(t.regular, hint, x + w + 9., 649., 16., DIM);
+        x += w + width(t.regular, hint, 16.) + 37.;
+    }
+    if a.page == SETTINGS {
+        let hint = if a.gamepad {
+            "Sol / sağ   Mbps ayarla"
+        } else {
+            "F3   Performans göstergesi"
+        };
+        label(
+            t.regular,
+            hint,
+            994. - width(t.regular, hint, 16.),
+            649.,
+            16.,
+            DIM,
+        );
+    }
+    small(t.regular, &format!("v{VERSION}"), 1024., 650.);
+}
+fn nav(a: &App, t: &Theme, b: &[Button]) {
+    unsafe { DrawRectangle(0, 0, 236, 700, rgb(SIDE)) }
+    line(235., 0., 235., 700., 1., EDGE);
+    brand(t);
+    small(t.bold, "BOOSTEROID", 33., 83.);
+    line(31., 471., 205., 471., 1., EDGE);
+    line(31., 612., 205., 612., 1., EDGE);
+    for (i, Button(r, s, action, on)) in b.iter().enumerate() {
+        let utility = matches!(action, Action::Full | Action::Quit);
+        if i >= TABS.len() && !utility {
+            continue;
+        }
+        let focus = a.focus == i;
+        if *on {
+            bordered(
+                *r,
+                10.,
+                ACCENT_BG,
+                if focus { MINT } else { 0x1f5950 },
+                if focus { 1.5 } else { 1. },
+            );
+            surface(Rect(r.0, r.1 + 11., 3., 20.), 1.5, MINT);
+        } else if focus {
+            bordered(*r, 10., CARD_HI, MINT, 1.5);
+        }
+        let c = if *on {
+            MINT
+        } else if focus {
+            WHITE
+        } else if utility {
+            DIM
+        } else {
+            SUB
+        };
+        let code = match action {
+            Action::Full => FULL,
+            Action::Quit => EXIT,
+            _ => i,
+        };
+        let x = r.0 + if utility { 7. } else { 16. };
+        icon(code, x, r.1 + r.3 / 2. - 10., c);
+        let size = if utility { 15. } else { 19. };
+        label(
+            if *on { t.bold } else { t.regular },
+            s,
+            x + if utility { 28. } else { 35. },
+            r.1 + (r.3 - size) / 2. - 1.,
+            size,
+            c,
+        );
+    }
+}
+fn heading(a: &App, t: &Theme) {
+    let desc = match a.page {
+        LIBRARY => "Boosteroid oyun kataloğu",
+        MY => "Hesabına eklediğin oyunlar",
+        INSTALL => "Install & Play",
+        SETTINGS => "Tercihler bu cihazda saklanır ve sonraki yayında uygulanır.",
+        _ => "",
+    };
+    label(t.bold, TABS[a.page], 292., 43., 38., WHITE);
+    label(t.regular, desc, 293., 101., 18., DIM);
+}
+fn hero(a: &App, t: &Theme) {
+    let auth = a.page == ACCOUNT;
+    let connected = auth && a.account.connected();
+    let scanning = auth && a.account.qr.is_some();
+    let (top, first, second, body) = match a.page {
+        #[cfg(windows)]
+        ACCOUNT if scanning && a.account.browser_status() == Some(true) => (
+            "BOOSTEROID",
+            "Girişi onayla",
+            "",
+            "Tarayıcıda girişini tamamlayıp buraya dön.",
+        ),
+        ACCOUNT if scanning => (
+            "BOOSTEROID",
+            "QR kodunu tara",
+            "",
+            "Telefonunda giriş isteğini onayla.",
+        ),
+        ACCOUNT if connected => (
+            "BOOSTEROID",
+            "Hesabın bağlı",
+            "",
+            "Oyunlarını My Library’de görebilirsin.",
+        ),
+        ACCOUNT => (
+            "HESAP",
+            "Boosteroid’e",
+            "giriş yap",
+            "Oyunlarını bu cihazla eşitle.",
+        ),
+        MY => (
+            "MY LIBRARY",
+            "Oyunlarını",
+            "eşitle",
+            "Kütüphaneni görmek için giriş yap.",
+        ),
+        INSTALL => (
+            "INSTALL",
+            "Install & Play",
+            "",
+            "Oyun listesini görmek için giriş yap.",
+        ),
+        LIBRARY => (
+            "LIBRARY",
+            "Oyunları keşfet",
+            "",
+            "Kataloğu görmek için giriş yap.",
+        ),
+        _ => unreachable!(),
+    };
+    if let Some(q) = a.account.qr.as_ref().filter(|_| scanning) {
+        let n = q.size();
+        let k = 316 / (n + 8);
+        let sz = k * (n + 8);
+        let x = 889 - sz / 2;
+        let y = 315 - sz / 2;
+        bordered(
+            Rect(
+                (x - 6) as f32,
+                (y - 6) as f32,
+                (sz + 12) as f32,
+                (sz + 12) as f32,
+            ),
+            16.,
+            0xffffff,
+            BORDER,
+            2.,
+        );
+        for i in 0..n {
+            for j in 0..n {
+                if q.get_module(i, j) {
+                    unsafe { DrawRectangle(x + (i + 4) * k, y + (j + 4) * k, k, k, rgb(0)) }
+                }
+            }
+        }
+        label(
+            t.regular,
+            "cloud.boosteroid.com",
+            889. - width(t.regular, "cloud.boosteroid.com", 17.) / 2.,
+            503.,
+            17.,
+            DIM,
+        );
+    } else {
+        art::draw(t.art)
+    }
+    let y = if second.is_empty() { 239. } else { 188. };
+    line(311., y - 24., 334., y - 24., 2., MINT);
+    label(t.bold, top, 346., y - 33., 15., MINT);
+    let title_size = (370. / width(t.bold, first, 54.)).min(1.) * 54.;
+    label(t.bold, first, 308., y, title_size, WHITE);
+    if !second.is_empty() {
+        label(t.bold, second, 308., y + 55., 54., WHITE)
+    }
+    label(t.regular, body, 311., 322., 20., SUB);
+    let hint_y = if connected {
+        529.
+    } else if cfg!(windows) {
+        523.
+    } else if scanning {
+        470.
+    } else {
+        458.
+    };
+    if scanning {
+        let s = a.account.remaining().unwrap_or(0);
+        label(
+            t.bold,
+            &format!("Onay bekleniyor    {:02}:{:02}", s / 60, s % 60),
+            311.,
+            hint_y,
+            18.,
+            MINT,
+        );
+        let note = ("QR kodunu kimseyle paylaşma.", DIM);
+        #[cfg(windows)]
+        let note = match a.account.browser_status() {
+            Some(false) => ("Tarayıcı açılamadı. QR kodunu kullanabilirsin.", 0xffbd88),
+            Some(true) => ("Şifreni yalnızca cloud.boosteroid.com üzerinde gir.", DIM),
+            None => note,
+        };
+        label(t.regular, note.0, 311., hint_y + 33., 17., note.1);
+    } else if auth {
+        let hint = if connected {
+            "Oturum bu cihazda kayıtlı."
+        } else {
+            "Bu cihazda oturumun açık kalır."
+        };
+        if a.account.storage_error.is_none() {
+            icon(LOCK, 310., hint_y, DIM);
+            label(t.regular, hint, 338., hint_y, 16., DIM);
+        }
+        if let Some(e) = a.account.error {
+            label(t.regular, e, 310., 558., 16., 0xffbd88);
+            if let Some(d) = &a.account.diagnostic {
+                label(t.regular, d, 310., 581., 15., DIM)
+            }
+        }
+    }
+}
+fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
+    let Button(r, s, act, on) = button;
+    let Rect(x, y, w, h) = *r;
+    let focus = index == a.focus;
+    let primary =
+        matches!(act, Action::SignIn | Action::Page(MY)) || matches!(act, Action::Login) && *on;
+    #[cfg(windows)]
+    let primary = primary || matches!(act, Action::Play);
+    let destructive = matches!(act, Action::Login) && a.account.connected();
+    let color = if primary {
+        0x081420
+    } else if destructive {
+        DANGER_FG
+    } else if *on {
+        MINT
+    } else {
+        WHITE
+    };
+    let fill = if primary {
+        if focus {
+            0x89f6da
+        } else {
+            MINT
+        }
+    } else if destructive {
+        if focus {
+            0x4b2228
+        } else {
+            DANGER_BG
+        }
+    } else if *on {
+        ACCENT_BG
+    } else if focus {
+        CARD_HI
+    } else {
+        CARD
+    };
+    let border = if primary {
+        if focus {
+            0x2d8a7b
+        } else {
+            MINT
+        }
+    } else if destructive {
+        if focus {
+            DANGER_FG
+        } else {
+            0x5c2a30
+        }
+    } else if *on || focus {
+        MINT
+    } else {
+        BORDER
+    };
+    let stroke = if focus {
+        if primary { 2. } else { 1.8 }
+    } else {
+        1.
+    };
+    bordered(*r, 10., fill, border, stroke);
+    if matches!(act, Action::Bitrate) {
+        label(t.bold, s, x + 23., y + 13., 20., WHITE);
+        let value = format!("{} Mbps", a.bitrate.0);
+        label(
+            t.bold,
+            &value,
+            x + w - 23. - width(t.bold, &value, 20.),
+            y + 13.,
+            20.,
+            MINT,
+        );
+        let pos = a.bitrate.x();
+        let cy = y + 54.;
+        surface(
+            Rect(TRACK_LEFT, cy - 2., TRACK_RIGHT - TRACK_LEFT, 4.),
+            2.,
+            BORDER,
+        );
+        if pos > TRACK_LEFT {
+            surface(Rect(TRACK_LEFT, cy - 2., pos - TRACK_LEFT, 4.), 2., MINT);
+        }
+        unsafe {
+            DrawCircle(pos.round() as i32, cy as i32, 12., rgb(0x1b4b44));
+            DrawCircle(pos.round() as i32, cy as i32, 8., rgb(MINT));
+        }
+        small(t.regular, &MIN_MBPS.to_string(), TRACK_LEFT - 3., y + 65.);
+        small(t.regular, &MAX_MBPS.to_string(), TRACK_RIGHT - 20., y + 65.);
+        return;
+    }
+    if matches!(act, Action::Overlay) {
+        label(t.bold, s, x + 23., y + 16., 20., WHITE);
+        let status = if a.perf.enabled { "Açık" } else { "Kapalı" };
+        label(
+            t.regular,
+            status,
+            x + w - 90. - width(t.regular, status, 18.),
+            y + 17.,
+            18.,
+            SUB,
+        );
+        let sx = x + w - 70.;
+        surface(
+            Rect(sx, y + 16., 46., 24.),
+            12.,
+            if a.perf.enabled { MINT } else { 0x445064 },
+        );
+        unsafe {
+            DrawCircle(
+                (sx + if a.perf.enabled { 34. } else { 12. }) as i32,
+                (y + 28.) as i32,
+                9.,
+                rgb(if a.perf.enabled { BG } else { WHITE }),
+            )
+        }
+        return;
+    }
+    if let Action::Opt(i) = *act {
+        label(t.bold, s, x + 23., y + 16., 20., WHITE);
+        let value = OPTIONS[i][a.prefs[i]];
+        label(
+            t.regular,
+            value,
+            x + w - 65. - width(t.regular, value, 19.),
+            y + 17.,
+            19.,
+            SUB,
+        );
+        icon(NEXT, x + w - 40., y + 18., DIM);
+        return;
+    }
+    let sym = match act {
+        Action::Login if *on => Some(QR),
+        #[cfg(windows)]
+        Action::BrowserLogin => Some(EXTERNAL),
+        Action::SignIn => Some(QR),
+        Action::Page(MY) => Some(MY),
+        Action::Refresh => Some(REFRESH),
+        Action::Scroll(i) => Some(if *i < 0 { BACK } else { NEXT }),
+        _ => None,
+    };
+    let font = if primary { t.bold } else { t.regular };
+    let extra = if sym.is_some() { 31. } else { 0. };
+    let original = if h > 48. { 19. } else { 17. };
+    let size = original * ((w - 27. - extra) / width(font, s, original).max(1.)).min(1.);
+    let mut tx = x + (w - width(font, s, size) - extra) / 2.;
+    if let Some(code) = sym {
+        icon(code, tx, y + h / 2. - 10., color);
+        tx += 31.;
+    }
+    label(font, s, tx, y + (h - size) / 2. - 1., size, color);
+}
+pub fn paint(a: &App, b: &[Button], t: &Theme) {
+    nav(a, t, b);
+    if a.page == ACCOUNT || (a.page <= INSTALL && !a.account.connected()) {
+        hero(a, t)
+    } else {
+        if a.account.details.is_some() {
+            details(a, t)
+        } else {
+            heading(a, t);
+            if a.page <= INSTALL {
+                paint_library(a, t)
+            }
+        }
+    }
+    if a.page == SETTINGS {
+        bordered(Rect(292., 210., 776., 56.), 10., CARD, BORDER, 1.);
+        label(t.bold, "Kare hızı", 315., 226., 20., WHITE);
+    }
+    for (i, button) in b.iter().enumerate().skip(CONTENT) {
+        if !matches!(button.2, Action::Quit | Action::Info(_)) {
+            action_button(a, t, i, button)
+        }
+    }
+    label(t.regular, &a.msg, 292., 580., 17., MINT);
+    if let Some(error) = a.account.storage_error {
+        label(t.regular, error, 292., 598., 16., 0xffc986)
+    }
+    footer(a, t);
+    if a.perf.enabled {
+        let frames = match a.perf.frame_ms {
+            Some(ms) => format!("{:.0} FPS   •   {:.1} ms", 1000. / ms, ms),
+            None => "Ölçülüyor...".into(),
+        };
+        let target = format!("Hedef {} Mbps", a.bitrate.0);
+        let w = width(t.regular, &frames, 17.) + width(t.bold, &target, 17.) + 150.;
+        let x = 1078. - w;
+        bordered(Rect(x, 36., w, 40.), 10., 0x0f1824, BORDER, 1.);
+        unsafe { DrawCircle((x + 17.) as i32, 56, 3.8, rgb(MINT)) }
+        label(t.bold, "Arayüz", x + 28., 46., 17., MINT);
+        label(t.regular, &frames, x + 98., 46., 17., WHITE);
+        let right = 1062. - width(t.bold, &target, 17.);
+        line(right - 16., 46., right - 16., 66., 1., BORDER);
+        label(t.bold, &target, right, 46., 17., SUB);
+    }
+}
+
+pub fn fit(font: Font, text: &str, size: f32, max: f32) -> String {
+    if width(font, text, size) <= max {
+        return text.into();
+    }
+    let mut result = String::new();
+    let available = max - width(font, "...", size);
+    for c in text.chars() {
+        result.push(c);
+        if width(font, &result, size) > available {
+            result.pop();
+            break;
+        }
+    }
+    result + "..."
+}
+fn details(a: &App, t: &Theme) {
+    let Some(d) = &a.account.details else { return };
+    let game = &d.game;
+    let f = t.regular;
+    bordered(Rect(292., 50., 786., 150.), 14., CARD, BORDER, 1.);
+    #[cfg(windows)]
+    let inset = {
+        let cover_rect = Rect(926., 69., 136., 112.);
+        bordered(cover_rect, 10., SIDE, BORDER, 1.);
+        if covers::draw(&game.cover, cover_rect) {
+            154.
+        } else {
+            bordered(cover_rect, 10., ACCENT_BG, 0x1f5950, 1.);
+            let initials = game
+                .name
+                .split_whitespace()
+                .filter_map(|w| w.chars().next())
+                .take(2)
+                .collect::<String>()
+                .to_uppercase();
+            label(
+                t.bold,
+                &initials,
+                994. - width(t.bold, &initials, 30.) / 2.,
+                108.,
+                30.,
+                MINT,
+            );
+            154.
+        }
+    };
+    #[cfg(not(windows))]
+    let inset = 0.;
+    label(
+        t.bold,
+        &format!("{}   /   Oyun bilgileri", TABS[a.page]),
+        318.,
+        68.,
+        15.,
+        MINT,
+    );
+    label(
+        t.bold,
+        &fit(t.bold, &game.name, 34., 734. - inset),
+        318.,
+        98.,
+        34.,
+        WHITE,
+    );
+    let mut fields = vec![];
+    if !game.store.is_empty() {
+        fields.push(game.store.clone())
+    }
+    if !game.genre.is_empty() {
+        fields.push(game.genre.clone())
+    }
+    if !game.publisher.is_empty() {
+        fields.push(game.publisher.clone())
+    }
+    if fields.is_empty() {
+        if let Some(id) = game.id {
+            fields.push(format!("Boosteroid  #{id}"))
+        }
+    }
+    let mut px = 318.;
+    let max_px = 318. + (734. - inset);
+    for (i, item) in fields.iter().enumerate() {
+        let txt = fit(f, item, 14., (max_px - px - 18.).max(60.));
+        let pw = width(f, &txt, 14.) + 18.;
+        if px + pw > max_px && i > 0 {
+            break;
+        }
+        bordered(
+            Rect(px, 152., pw, 26.),
+            6.,
+            if i == 0 { ACCENT_BG } else { 0x182435 },
+            if i == 0 { 0x1f5950 } else { BORDER },
+            1.,
+        );
+        label(f, &txt, px + 9., 157., 14., if i == 0 { MINT } else { SUB });
+        px += pw + 8.;
+    }
+    bordered(Rect(292., 213., 786., 238.), 14., CARD, BORDER, 1.);
+    label(t.bold, "Oyun hakkında", 318., 235., 21., WHITE);
+    let desc = if game.description.is_empty() {
+        if d.waiting {
+            "Bilgiler alınıyor..."
+        } else {
+            "Bu oyun için açıklama bulunamadı."
+        }
+    } else {
+        &game.description
+    };
+    let mut words = desc.split_whitespace().peekable();
+    for i in 0..6 {
+        let mut line = String::new();
+        while let Some(&word) = words.peek() {
+            let count = line.len();
+            if count > 0 {
+                line.push(' ')
+            }
+            line.push_str(word);
+            if width(f, &line, 18.) > 730. && count > 0 {
+                line.truncate(count);
+                break;
+            }
+            words.next();
+        }
+        if line.is_empty() {
+            break;
+        }
+        if i == 5 && words.peek().is_some() {
+            line.push_str("...");
+        }
+        label(
+            f,
+            &fit(f, &line, 18., 730.),
+            318.,
+            276. + i as f32 * 25.,
+            18.,
+            SUB,
+        );
+    }
+    if let Some(msg) = d.message {
+        label(f, msg, 292., 467., 17., 0xffc986)
+    } else if d.waiting {
+        label(
+            f,
+            "Boosteroid bilgileri güncelleniyor...",
+            292.,
+            467.,
+            17.,
+            DIM,
+        )
+    }
+    if game.id.is_some() {
+        #[cfg(windows)]
+        if let Some(probe) = &a.probe {
+            for (i, line) in probe.message.lines().take(2).enumerate() {
+                label(
+                    f,
+                    &fit(f, line, 16., 780.),
+                    292.,
+                    492. + i as f32 * 20.,
+                    16.,
+                    DIM,
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        label(
+            f,
+            "Yayın bu sürümde Windows x64 gerektiriyor.",
+            292.,
+            503.,
+            16.,
+            DIM,
+        );
+        #[cfg(windows)]
+        if a.probe.is_none() {
+            label(
+                f,
+                &format!(
+                    "WebRTC   •   Codec: {}   •   Çözücü: {}   •   F10 oturum menüsü",
+                    crate::OPTIONS[2][a.prefs[2]],
+                    crate::OPTIONS[3][a.prefs[3]]
+                ),
+                292.,
+                503.,
+                16.,
+                DIM,
+            );
+        }
+    }
+}

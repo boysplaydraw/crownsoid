@@ -1,0 +1,34 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'dev.crownsoid'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId 'dev.crownsoid'
+        minSdk 28
+        targetSdk 35
+        versionCode 9
+        versionName '0.1.13-android.9'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging { jniLibs { keepDebugSymbols += ['**/libcrown_input.so'] } }
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    implementation 'io.github.webrtc-sdk:android:144.7559.15'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.google.zxing:core:3.5.3'
+}
+
+// Run the same JUnit suite without a socket between Gradle and its test worker.
+tasks.register('verifyDebugProtocol', JavaExec) {
+    group = 'verification'
+    dependsOn 'compileDebugUnitTestJavaWithJavac'
+    classpath = tasks.named('testDebugUnitTest', Test).get().classpath
+    mainClass = 'org.junit.runner.JUnitCore'
+    args 'dev.crownsoid.ProtocolTest'
+}
