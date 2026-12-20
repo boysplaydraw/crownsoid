@@ -16,3 +16,4 @@ library.test.cjs
 *.zip
 *.rcgu.o
 ps4/__pycache__/
+Crownsoid-Setup-*.exe

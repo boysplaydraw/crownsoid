@@ -12,4 +12,12 @@
     <p xml:lang="tr">QR koduyla oturum aç, oyun kataloğuna göz at ve yayın tercihlerini düzenle. Linux’ta oyun yayını henüz kullanılamıyor.</p>
   </description>
   <categories><category>Game</category></categories>
+  <releases>
+    <release version="0.1.13" date="2026-12-20">
+      <description>
+        <p>Unified Obsidian/Mint interface, bordered game cards, updated metadata and packaging fix.</p>
+        <p xml:lang="tr">Birleşik Obsidian/Mint arayüzü, kenarlıklı oyun kartları, güncellenen meta veriler ve paketleme düzeltmesi.</p>
+      </description>
+    </release>
+  </releases>
 </component>

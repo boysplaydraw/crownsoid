@@ -57,6 +57,8 @@ def install_files(prefix, binary, lib):
     licenses = prefix/"share/licenses/crownsoid"
     for name in ["LICENSE", "OPENSTROID-LICENSE.txt", "assets/OFL.txt",
                  "assets/qrcodegen-LICENSE", "assets/raylib-LICENSE", "vendor/json-0.12.4/LICENSE-MIT"]:
+        if name == "OPENSTROID-LICENSE.txt" and not (ROOT/name).is_file():
+            continue
         copy(ROOT/name, licenses/Path(name).name)
 
 
