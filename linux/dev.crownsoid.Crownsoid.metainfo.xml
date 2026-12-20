@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.crownsoid.Crownsoid</id>
+  <name>Crownsoid</name>
+  <summary>Browse your Boosteroid library with a controller or keyboard</summary>
+  <summary xml:lang="tr">Boosteroid kütüphanende gamepad veya klavyeyle gezin</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <launchable type="desktop-id">dev.crownsoid.Crownsoid.desktop</launchable>
+  <description>
+    <p>Sign in by QR code, browse the game catalogue and manage stream preferences. Streaming on Linux is not yet available.</p>
+    <p xml:lang="tr">QR koduyla oturum aç, oyun kataloğuna göz at ve yayın tercihlerini düzenle. Linux’ta oyun yayını henüz kullanılamıyor.</p>
+  </description>
+  <categories><category>Game</category></categories>
+</component>

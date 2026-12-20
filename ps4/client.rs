@@ -1,0 +1,254 @@
+#![cfg_attr(not(test),no_std)]
+extern crate alloc;
+mod rtc;
+mod cloud;
+use cloud::{Active,active};
+use alloc::{string::{String,ToString},vec::Vec,format};
+use serde_json::{Value,json};
+use qrcodegen::{QrCode,QrCodeEcc};
+
+#[cfg(not(test))]
+mod runtime {
+    use core::alloc::{GlobalAlloc,Layout};
+    struct Heap;
+    extern "C" {
+        fn malloc(size:usize)->*mut u8;
+        fn free(p:*mut u8);
+        fn posix_memalign(p:*mut *mut u8,align:usize,size:usize)->i32;
+        fn abort()->!;
+    }
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self,l:Layout)->*mut u8{
+            if l.align()<=16{return malloc(l.size());}
+            let mut p=core::ptr::null_mut();
+            if posix_memalign(&mut p,l.align(),l.size())==0 {p} else {core::ptr::null_mut()}
+        }
+        unsafe fn dealloc(&self,p:*mut u8,_:Layout){free(p)}
+    }
+    #[global_allocator] static ALLOC:Heap=Heap;
+    #[panic_handler] fn panic(_: &core::panic::PanicInfo)->!{unsafe{abort()}}
+}
+const APPS:&str="/api/v1/boostore/applications";
+const QR:&str="https://cloud.boosteroid.com/api/v1/auth/login/qr-code/validate?auth-code=";
+const TABS:[&str;5]=["Library","My Library","Install","Yayın ayarları","Hesap"];
+const LIMIT:usize=50;
+const LIFE:u32=300_000;
+const DENIED:&str="Oturum doğrulanamadı. Hesap sekmesinden tekrar giriş yap.";
+fn field<'a>(v:&'a Value,keys:&[&str])->&'a str{
+    keys.iter().filter_map(|k|v.get(*k)?.as_str()).map(str::trim).find(|s|!s.is_empty()).unwrap_or("")
+}
+fn num(v:&Value,keys:&[&str])->u64{
+    keys.iter().filter_map(|k|{let x=v.get(*k)?;x.as_u64().or_else(||x.as_str()?.parse().ok())}).find(|id|*id>0).unwrap_or(0)
+}
+fn data(v:&Value)->&Value{v.get("data").unwrap_or(v)}
+fn rows(v:&Value,depth:u8)->Option<&[Value]>{
+    if depth==0{return None}
+    if let Some(a)=v.as_array(){return Some(a)}
+    ["data","applications","items","games","results","collections"].iter().find_map(|key|rows(v.get(*key)?,depth-1))
+}
+fn collection(v:&Value,tab:usize)->Option<u64>{
+    let mut fallback=None;
+    for item in rows(v,6)? {
+        let name=field(item,&["name","title","collectionName","slug"]).to_ascii_lowercase()
+            .replace('&',"and").replace([' ','-','_'],"");
+        let id=num(item,&["id","collectionId","value"]);
+        if id==0{continue}
+        if tab==0 && name=="library" || tab==2 && name=="installandplay"{return Some(id)}
+        if tab==2 && matches!(name.as_str(),"installplay"|"install"){fallback=Some(id)}
+    }
+    fallback
+}
+fn uuid(mut b:[u8;16])->String{
+    b[6]=(b[6]&15)|64;
+    b[8]=(b[8]&63)|128;
+    let s=format!("{:032x}",u128::from_be_bytes(b));
+    format!("{}-{}-{}-{}-{}",&s[..8],&s[8..12],&s[12..16],&s[16..20],&s[20..])
+}
+fn qr(code:&str)->Option<QrCode>{
+    QrCode::encode_text(&format!("{QR}{code}"),QrCodeEcc::Medium).ok()
+}
+#[derive(Clone)]
+struct Session {auth:String,extra:String,refresh:String,res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,last:Option<Active>}
+impl Default for Session{
+    fn default()->Self{
+        Self{auth:String::new(),extra:String::new(),refresh:String::new(),res:0,fps:0,mbps:15,hwdec:0,hud:0,last:None}
+    }
+}
+fn res_name(r:u8)->&'static str{if r==1{"1920x1080"}else{"1280x720 (Önerilen)"}}
+fn fps_name(f:u8)->&'static str{if f==1{"30 FPS"}else{"60 FPS"}}
+fn dec_name(hwdec:u8)->&'static str{if hwdec==1{"Donanım (Videodec2 • Deneysel)"}else{"Yazılım (OpenH264 + SSE2 • Önerilen)"}}
+fn valid_mbps(m:u8)->u8{match m{10|15|25|35=>m,_=>15}}
+fn next_mbps(m:u8)->u8{match m{10=>15,15=>25,25=>35,_=>10}}
+fn prev_mbps(m:u8)->u8{match m{10=>35,15=>10,25=>15,_=>25}}
+fn normalized(s:&str)->String{
+    s.chars().map(|c|match c{
+        'İ'|'ı'=>'i','ş'|'Ş'=>'s','ğ'|'Ğ'=>'g','ü'|'Ü'=>'u','ö'|'Ö'=>'o','ç'|'Ç'=>'c',x=>x
+    }).filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+fn matches_search(title:&str,q:&str)->bool{
+    let t=normalized(title);
+    if t.contains(q){return true}
+    let short:String=title.split(|c:char|!c.is_alphanumeric()).filter_map(|s|s.chars().next()).collect();
+    normalized(&short).contains(q)
+}
+fn expired(status:i32,v:&Value)->bool{
+    status==401 || [v,data(v)].iter().any(|x|field(x,&["message","error"]).trim_end_matches('.').eq_ignore_ascii_case("unauthenticated"))
+}
+fn header(s:&str)->bool{s.len()<16384 && s.bytes().all(|b|(32..=126).contains(&b))}
+fn session(value:&Value,old:&Session)->Option<Session>{
+    parse_session(value,old,true)
+}
+fn parse_session(value:&Value,old:&Session,wire:bool)->Option<Session>{
+    let d=data(value);
+    let token=field(d,&["access_token"]);
+    if token.is_empty() || !header(token){return None}
+    let mut bytes=Vec::new();
+    let mut i=0;
+    while i<token.len(){
+        if wire && token.as_bytes()[i]==b'%' {
+            bytes.push(u8::from_str_radix(token.get(i+1..i+3)?,16).ok()?);i+=3;
+        } else { bytes.push(token.as_bytes()[i]);i+=1; }
+    }
+    let raw=String::from_utf8(bytes).ok()?;
+    if !header(&raw){return None}
+    let raw=raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("bearer"){return None}
+    let auth=if raw.len()>7 && raw[..6].eq_ignore_ascii_case("bearer") && matches!(raw.as_bytes()[6],32|43){
+        format!("Bearer {}",raw[7..].trim())
+    }else if raw.split('.').count()==3{format!("Bearer {raw}")}else{raw.into()};
+    let mut extra=field(d,&["user_data","authorization_data","boosteroid_auth"]);
+    if extra.is_empty(){extra=field(&d["user_data"],&["boosteroid_auth","boosteroidAuth","authorization_data","authorizationData"])}
+    if extra.is_empty(){extra=&old.extra}
+    let mut refresh=field(d,&["refresh_token"]);
+    if refresh.is_empty(){refresh=&old.refresh}
+    if !header(extra) || !header(&auth) || !header(refresh){return None}
+    Some(Session{auth,extra:extra.into(),refresh:refresh.into(),..old.clone()})
+}
+impl Session{
+    fn encoded(&self)->Vec<u8>{
+        json!({"access_token":self.auth,"authorization_data":self.extra,"refresh_token":self.refresh,
+               "res":self.res,"fps":self.fps,"mbps":valid_mbps(self.mbps),"hwdec":self.hwdec,"hud":self.hud,
+               "last":self.last.as_ref().map(|a|json!({"appId":a.app,"sessionId":a.sid,"appName":a.name}))}).to_string().into_bytes()
+    }
+    fn local(v:&Value)->Option<Self>{
+        let mut s=parse_session(v,&Self::default(),false)?;
+        s.res=if num(v,&["res"])==1{1}else{0};
+        s.fps=if num(v,&["fps"])==1{1}else{0};
+        s.mbps=valid_mbps(num(v,&["mbps"]) as u8);
+        // Default to safe software decoder (0); ignore stale legacy "dec": 0 from v01.03..v01.05.
+        s.hwdec=if num(v,&["hwdec"])==1{1}else{0};
+        s.hud=if num(v,&["hud"])==1{1}else{0};
+        s.last=active(&v["last"]).ok().flatten();
+        Some(s)
+    }
+}
+#[derive(Clone,Default)]
+struct Game {id:u64,title:String,store:String,description:String}
+fn game(v:&Value)->Option<Game>{
+    let d=data(v);
+    let g=["application","game","app","item","entry"].iter().filter_map(|k|d.get(*k)).find(|x|x.is_object()).unwrap_or(d);
+    let id=num(g,&["appId","applicationId","application_id","app_id","id","gameId"]);
+    let title=field(g,&["name","title","displayName"]);
+    if id==0 || title.is_empty(){return None}
+    let store=field(g,&["store","platform","storeName"]);
+    let description=field(g,&["description","summary","shortDescription"]);
+    Some(Game{id,title:title.chars().take(150).collect(),store:store.chars().take(40).collect(),
+        description:description.chars().take(900).collect()})
+}
+#[derive(Clone,Copy,PartialEq,Debug)]
+enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live}
+fn pending(status:i32,body:&Value)->bool{
+    matches!(status,202|204) || (status==401 && num(body,&["error_code"])==940199 && num(body,&["error_number"])==10000119)
+}
+fn route(r:Request,page:usize,code:&str,s:&Session)->(String,String,bool){
+    match r{
+        Request::Active=>(cloud::ACTIVE.into(),String::new(),true),
+        Request::Live=>(cloud::LIVE.into(),String::new(),true),
+        Request::Login=>("/api/v1/auth/login/qr-code/sync".into(),json!({"auth-code":code,"clientId":6}).to_string(),false),
+        Request::Renew=>("/api/v1/auth/refresh-token".into(),json!({"refresh_token":s.refresh}).to_string(),false),
+        Request::Collections=>(format!("{APPS}/collections"),String::new(),true),
+        Request::Info(id)=>(format!("{APPS}/{id}"),String::new(),true),
+        Request::Page(0)=>(format!("{APPS}/installed?page={page}&paginate={LIMIT}"),String::new(),true),
+        Request::Page(id)=>(format!("{APPS}?collection={id}&page={page}&paginate={LIMIT}"),String::new(),true),
+    }
+}
+
+#[cfg(not(test))]
+mod console;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]fn search(){
+        assert!(matches_search("Red Dead Redemption 2","rdr2"));
+        assert!(matches_search("Marvel's Spider-Man 2","spiderman2"));
+        assert!(matches_search("Işık İÇİN","isikicin"));
+        assert!(!matches_search("Monster Hunter Rise","rdr2"));
+    }
+    #[test]fn settings(){
+        let v=json!({"access_token":"abc","res":1,"fps":1,"mbps":25});
+        let s=Session::local(&v).unwrap();
+        assert_eq!(s.res,1);assert_eq!(s.fps,1);assert_eq!(s.mbps,25);
+        let next=session(&json!({"access_token":"def"}),&s).unwrap();
+        assert_eq!(next.res,1);assert_eq!(next.fps,1);assert_eq!(next.mbps,25);
+        assert_eq!(next_mbps(10),15);assert_eq!(next_mbps(35),10);
+        assert!(expired(200,&json!({"message":"Unauthenticated."})));
+        assert!(!expired(403,&json!({"message":"Forbidden"})));
+    }
+    #[test] fn auth(){
+        let template=Session::default();
+        let s=session(&json!({"data":{"access_token":"Bearer%20abc","refresh_token":"refresh","user_data":{"authorization_data":"extra"}}}),&template).unwrap();
+        assert_eq!(s.auth,"Bearer abc");
+        let stored:Value=serde_json::from_slice(&s.encoded()).unwrap();
+        let next=session(&json!({"access_token":"a.b.c"}),&session(&stored,&template).unwrap()).unwrap();
+        assert_eq!(next.auth,"Bearer a.b.c"); assert_eq!(next.extra,"extra"); assert_eq!(next.refresh,"refresh");
+        for bad in ["", "Bearer","a%0d%0aInjected","%ff","%0"] {assert!(session(&json!({"access_token":bad}),&s).is_none())}
+    }
+    #[test] fn tabs(){
+        let value=json!({"data":{"collections":[{"name":"Install","id":6},{"name":"Library","id":2},{"name":"Install & Play","collectionId":"17"}]}});
+        assert_eq!(collection(&value,0),Some(2));assert_eq!(collection(&value,2),Some(17));
+        assert_eq!(collection(&json!([{"name":"Library","id":2}]),2),None);
+        let g=game(&json!({"application":{"id":"52","title":"Hello","store":"Store"}})).unwrap();
+        assert_eq!((g.id,g.title.as_str(),g.store.as_str()),(52,"Hello","Store"));
+    }
+    #[test] fn provenance(){
+        let s=Session::default();
+        assert!(!route(Request::Login,1,"example",&s).2);
+        assert!(!route(Request::Renew,1,"",&s).2);
+        assert_eq!(route(Request::Page(0),2,"",&s).0,"/api/v1/boostore/applications/installed?page=2&paginate=50");
+        assert_eq!(route(Request::Page(5),3,"",&s).0,"/api/v1/boostore/applications?collection=5&page=3&paginate=50");
+        assert_eq!(route(Request::Info(8),1,"",&s).0,"/api/v1/boostore/applications/8");
+        assert!(route(Request::Collections,1,"",&s).2);
+    }
+    #[test] fn pairing(){
+        let code=uuid([0;16]);
+        assert_eq!(code,"00000000-0000-4000-8000-000000000000");
+        assert!(qr(&code).unwrap().size()>20);
+        assert!(pending(401,&json!({"error_code":940199,"error_number":10000119})));
+        assert!(!pending(401,&Value::Null));assert!(pending(204,&Value::Null));
+    }
+    #[test] fn saved_auth_is_not_url_decoded_twice(){
+        let s=session(&json!({"access_token":"Bearer%20tok%25xy","refresh_token":"rf","authorization_data":"ex"}),&Session::default()).unwrap();
+        let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
+        let restored=Session::local(&v).unwrap();
+        assert_eq!(restored.auth,"Bearer tok%xy");
+        assert_eq!(restored.refresh,"rf");
+        assert_eq!(restored.extra,"ex");
+    }
+    #[test] fn local_roundtrip(){
+        let s=Session{auth:"Bearer tok".into(),extra:"ex".into(),refresh:"rf".into(),
+            res:1,fps:0,mbps:35,hwdec:0,hud:1,last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
+        let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
+        let restored=Session::local(&v).unwrap();
+        assert_eq!(restored.res,1);
+        assert_eq!(restored.fps,0);
+        assert_eq!(restored.mbps,35);
+        assert_eq!(restored.hwdec,0);
+        assert_eq!(restored.hud,1);
+        assert_eq!(restored.last.as_ref().map(|a|(a.app,a.sid.as_str(),a.name.as_str())),Some((77,"sid-77","Game")));
+        assert_eq!(Session::default().hwdec,0);
+        assert_eq!(Session::local(&json!({"access_token":"abc","dec":0})).unwrap().hwdec,0);
+        let hw=Session::local(&json!({"access_token":"abc","hwdec":1})).unwrap();
+        assert_eq!(hw.hwdec,1);
+        assert_eq!(prev_mbps(10),35);assert_eq!(prev_mbps(25),15);
+    }
+}

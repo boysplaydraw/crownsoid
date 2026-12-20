@@ -1,0 +1,1695 @@
+package dev.crownsoid;
+
+import android.app.*;
+import android.content.pm.ActivityInfo;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.hardware.input.InputManager;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+import org.webrtc.*;
+import com.google.zxing.*;
+import com.google.zxing.common.BitMatrix;
+import static dev.crownsoid.Cloud.*;
+
+public final class MainActivity extends Activity {
+    private static final int BG=0xff080d14, SIDEBAR=0xff0c131c, CARD=0xff111924, CARD_HI=0xff172436,
+        BORDER=0xff223044, DIVIDER=0xff1b2636, INK=0xfff2f6ff, SOFT=0xff9ab0c9, MUTED=0xff647892,
+        MINT=0xff65efd1, MINT_BG=0xff12332e, DARK_INK=0xff081420, WARN=0xffffce6c, BLUE=0xff62b0ff,
+        DANGER_BG=0xff381a1e, DANGER_FG=0xffff9b93;
+    private static final int[] WIDTH={1280,1920,2560,3840},HEIGHT={720,1080,1440,2160},FPS={30,60,90,120},AUDIO_PCT={100,150,200,300};
+    private static final String[] CODECS={"H264","AV1","H265"},DECODERS={"Otomatik","Yazılım"},TABS={"Library","My Library","Install","Ayarlar"};
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private final Map<Integer,List<JSONObject>> cache=new HashMap<>();
+    private final int[] positions=new int[3];
+    private volatile int generation;
+    private int tab;
+    private String search="";
+    private Launch.Active activeGame;
+    private Button resumeGame;
+    private LinearLayout sessionBar;
+    private void updateResume(){
+        if(activeGame==null){sessionBar.setVisibility(View.GONE);return;}
+        String name=activeGame.name;
+        if(name.isEmpty())for(List<JSONObject> games:cache.values())
+            for(JSONObject game:games)if(id(game)==activeGame.game)name=title(game);
+        resumeGame.setText(name.isEmpty()?"Açık oyuna devam et":"Devam et  •  "+name);
+        sessionBar.setVisibility(View.VISIBLE);
+    }
+    private Cloud cloud;
+    private SharedPreferences prefs;
+    private FrameLayout root;
+    private LinearLayout page;
+    private TextView status,hud;
+    private ListView list;
+    private Future<?> task;
+    private boolean tv,overlay;
+    private volatile boolean isStopped;
+    private static boolean initialized;
+    private String screen;
+    private Launch launch;
+    private Stream stream;
+    private Input input;
+    private TouchControls controls;
+    private SurfaceViewRenderer video;
+    private int streamW,streamH;
+    private AlertDialog editor;
+    private FrameLayout modal;
+    private LinearLayout modalCard;
+    private View uiFocus;
+    private int listRow=-1,heldDir;
+    private boolean selectDown,startDown;
+    private final Runnable repeatMove=()->{
+        if(heldDir!=0 && (modal!=null || (!"stream".equals(screen) && !"ending".equals(screen)))){
+            navigateUi(heldDir);
+            ui.postDelayed(this.repeatMove,115);
+        }
+    };
+    private void stopRepeat(){
+        heldDir=0;
+        ui.removeCallbacks(repeatMove);
+    }
+    private UUID approvalId;
+    private long approvalDeadline;
+    private static final long APPROVAL_LIFETIME=300_000L;
+    private WebView signIn;
+    private LinearLayout approvalLayout;
+    private void configureDevice(Configuration config){
+        tv=(config.uiMode&Configuration.UI_MODE_TYPE_MASK)==Configuration.UI_MODE_TYPE_TELEVISION
+            || getPackageManager().hasSystemFeature("android.software.leanback")
+            || getPackageManager().hasSystemFeature("android.hardware.type.television");
+        int orientation=tv?ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+        if(getRequestedOrientation()!=orientation)setRequestedOrientation(orientation);
+        if(approvalLayout==null)return;
+        boolean stacked=!tv && config.orientation==Configuration.ORIENTATION_PORTRAIT;
+        approvalLayout.setOrientation(stacked?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        for(int i=0;i<2;i++){
+            float weight=i==0?2:3;
+            approvalLayout.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(
+                stacked?-1:0,stacked?0:-1,weight));
+        }
+    }
+    @Override public void onConfigurationChanged(Configuration config){
+        super.onConfigurationChanged(config);
+        configureDevice(config);
+    }
+    private void closeSignIn(){
+        if(signIn==null)return;
+        root.removeView(signIn);
+        signIn.stopLoading();
+        signIn.destroy();
+        signIn=null;
+        page.setVisibility(View.VISIBLE);
+        android.webkit.CookieManager.getInstance().removeAllCookies(null);
+        android.webkit.WebStorage.getInstance().deleteAllData();
+    }
+    private void showSignIn(){
+        if(approvalId==null || approvalDeadline-SystemClock.elapsedRealtime()<60000){
+            login();
+        }
+        try{
+            signIn=new WebView(this);
+            signIn.getSettings().setJavaScriptEnabled(true);
+            signIn.getSettings().setDomStorageEnabled(true);
+            signIn.getSettings().setAllowFileAccess(false);
+            signIn.getSettings().setAllowContentAccess(false);
+            signIn.setWebViewClient(new WebViewClient(){
+                @Override public boolean shouldOverrideUrlLoading(WebView view,String url){
+                    android.net.Uri uri=android.net.Uri.parse(url);
+                    String host=uri.getHost();
+                    return !"https".equals(uri.getScheme()) || host==null ||
+                        !(host.equals("boosteroid.com") || host.endsWith(".boosteroid.com"));
+                }
+            });
+            page.setVisibility(View.GONE);
+            root.addView(signIn,-1,-1);
+            signIn.requestFocus();
+            signIn.loadUrl(approvalUrl(approvalId));
+        }catch(RuntimeException unavailable){
+            closeSignIn();
+            openApproval();
+        }
+    }
+    private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+    private int pref(String key,int fallback){return prefs.getInt(key,fallback);}
+    private int set(String k,int n){prefs.edit().putInt(k,n).apply();return n;}
+    private void later(int g,Runnable f){ui.post(()->{if(g==generation && !isDestroyed())f.run();});}
+    private AlertDialog authPrompt;
+    private void signOut(){
+        if(launch!=null)releaseGame();
+        cloud.logout();activeGame=null;cache.clear();search="";Arrays.fill(positions,0);tab=0;login();
+    }
+    private void authError(){
+        if(authPrompt!=null && authPrompt.isShowing())return;
+        if(launch!=null)releaseGame();
+        if(!"library".equals(screen))library(false);
+        authPrompt=new AlertDialog.Builder(this).setTitle("Oturum doğrulanamadı")
+            .setMessage("Crownsoid üzerinden Boosteroid hesabına tekrar giriş yapabilirsin.")
+            .setNegativeButton("Şimdi değil",null)
+            .setPositiveButton("Tekrar giriş yap",(d,i)->signOut()).show();
+    }
+    private void errorAt(int g,Exception e){
+        later(g,()->{if(e instanceof LoginRequired)authError();else status.setText(error(e));});
+    }
+    private TextView text(String s,int size,int color){
+        TextView t=new TextView(this);
+        t.setText(s);t.setTextSize(size);t.setTextColor(color);
+        t.setPadding(dp(6),dp(4),dp(6),dp(4));
+        return t;
+    }
+    private final class CrownLogoView extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path tri=new Path();
+        CrownLogoView(){super(MainActivity.this);paint.setColor(MINT);paint.setStyle(Paint.Style.FILL);}
+        @Override protected void onDraw(Canvas canvas){
+            float w=getWidth(),h=getHeight();
+            float sx=w/40f,sy=h/32f;
+            float[][] tris={
+                {2,6, 6,25, 20,19},
+                {20,2, 6,25, 34,25},
+                {38,6, 20,19, 34,25}
+            };
+            for(float[] t:tris){
+                tri.reset();
+                tri.moveTo(t[0]*sx,t[1]*sy);
+                tri.lineTo(t[2]*sx,t[3]*sy);
+                tri.lineTo(t[4]*sx,t[5]*sy);
+                tri.close();
+                canvas.drawPath(tri,paint);
+            }
+            canvas.drawRoundRect(7*sx,27.5f*sy,33*sx,30.5f*sy,1.5f*sy,1.5f*sy,paint);
+        }
+    }
+    private LinearLayout brandRow(int iconDp,int titleSp){
+        LinearLayout r=row();
+        CrownLogoView logo=new CrownLogoView();
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(iconDp),dp(Math.round(iconDp*0.8f)));
+        lp.rightMargin=dp(8);
+        r.addView(logo,lp);
+        TextView name=new TextView(this);
+        name.setText("Crownsoid");name.setTextSize(titleSp);name.setTextColor(INK);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        r.addView(name);
+        TextView dot=new TextView(this);
+        dot.setText(".");dot.setTextSize(titleSp);dot.setTextColor(MINT);
+        dot.setTypeface(Typeface.DEFAULT_BOLD);
+        r.addView(dot);
+        return r;
+    }
+    private LinearLayout eyebrow(String caption){
+        LinearLayout r=row();
+        View bar=new View(this);
+        bar.setBackground(box(MINT,0,2));
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(dp(20),dp(2));
+        bp.rightMargin=dp(8);
+        r.addView(bar,bp);
+        TextView label=new TextView(this);
+        label.setText(caption);label.setTextSize(11);label.setTextColor(MINT);
+        label.setTypeface(Typeface.DEFAULT_BOLD);label.setLetterSpacing(0.1f);
+        r.addView(label);
+        return r;
+    }
+    private View liveDot(int color){
+        View dot=new View(this);
+        GradientDrawable d=new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);d.setColor(color);
+        dot.setBackground(d);
+        return dot;
+    }
+    private TextView badge(String caption,int fill,int fg){
+        TextView b=new TextView(this);
+        b.setText(caption);b.setTextSize(11);b.setTextColor(fg);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setSingleLine();b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setPadding(dp(8),dp(2),dp(8),dp(2));
+        b.setBackground(box(fill,fill==MINT_BG?0xff1f5950:BORDER,6));
+        return b;
+    }
+    private GradientDrawable box(int color){
+        return box(color,0,10);
+    }
+    private GradientDrawable box(int fill,int stroke,int radiusDp){
+        GradientDrawable d=new GradientDrawable();
+        d.setCornerRadius(dp(radiusDp));d.setColor(fill);
+        if(stroke!=0)d.setStroke(Math.max(1,dp(1)),stroke);
+        return d;
+    }
+    private GradientDrawable box(int fill,int stroke,int radiusDp,int strokeDp){
+        GradientDrawable d=new GradientDrawable();
+        d.setCornerRadius(dp(radiusDp));d.setColor(fill);
+        if(stroke!=0)d.setStroke(Math.max(1,dp(strokeDp)),stroke);
+        return d;
+    }
+    private GradientDrawable cardBox(){
+        return box(CARD,BORDER,14);
+    }
+    private GradientDrawable rowHighlight(){
+        return box(CARD_HI,MINT,12,2);
+    }
+    private StateListDrawable focusHighlight(){
+        StateListDrawable d=new StateListDrawable();
+        GradientDrawable focus=box(CARD_HI,MINT,10,2);
+        d.addState(new int[]{android.R.attr.state_selected},focus);
+        d.addState(new int[]{android.R.attr.state_focused},focus);
+        d.addState(new int[]{},box(0x00000000,0,10));
+        return d;
+    }
+    static int stickDirection(float x,float y,float hx,float hy){
+        float ax=Math.abs(hx)>0.5f || Math.abs(hy)>0.5f?hx:x;
+        float ay=Math.abs(hx)>0.5f || Math.abs(hy)>0.5f?hy:y;
+        if(Math.abs(ax)>=Math.abs(ay))return ax<-0.55f?KeyEvent.KEYCODE_DPAD_LEFT:ax>0.55f?KeyEvent.KEYCODE_DPAD_RIGHT:0;
+        return ay<-0.55f?KeyEvent.KEYCODE_DPAD_UP:ay>0.55f?KeyEvent.KEYCODE_DPAD_DOWN:0;
+    }
+    static int heldDirection(int held,float x,float y,float hx,float hy){
+        int dir=stickDirection(x,y,hx,hy);
+        if(dir!=0)return dir;
+        // Avoid restarting the repeat delay when the stick jitters near the threshold.
+        if(held==KeyEvent.KEYCODE_DPAD_UP && y<-.35f)return held;
+        if(held==KeyEvent.KEYCODE_DPAD_DOWN && y>.35f)return held;
+        return 0;
+    }
+    private void setUiFocus(View target){
+        if(uiFocus!=null && uiFocus!=target)uiFocus.setSelected(false);
+        uiFocus=target;
+        if(target!=null){
+            target.setSelected(true);
+            target.requestFocus();
+            if(target.getWidth()>0 && target.getHeight()>0)
+                target.requestRectangleOnScreen(new Rect(0,0,target.getWidth(),target.getHeight()),false);
+            if(target==list && list!=null && list.getCount()>0){
+                if(listRow<0)listRow=Math.max(0,Math.min(positions[tab],list.getCount()-1));
+                else listRow=Math.min(listRow,list.getCount()-1);
+                scrollListRow();
+            }
+        }
+        if(target!=list)paintListFocus();
+    }
+    private void paintListFocus(){
+        if(list==null)return;
+        int first=list.getFirstVisiblePosition();
+        for(int i=0;i<list.getChildCount();i++){
+            View child=list.getChildAt(i);
+            if(child instanceof GameCard)((GameCard)child).highlight(uiFocus==list && first+i==listRow);
+        }
+    }
+    static int rowOffset(int top,int rowHeight,int viewport){
+        return Math.max(0,Math.min(top,viewport-rowHeight));
+    }
+    private void scrollListRow(){
+        if(list==null || listRow<0 || listRow>=list.getCount())return;
+        positions[tab]=listRow;
+        int first=list.getFirstVisiblePosition();
+        int height=list.getHeight()-list.getPaddingTop()-list.getPaddingBottom();
+        View child=list.getChildAt(listRow-first);
+        int offset=0;
+        if(child!=null){
+            offset=rowOffset(child.getTop()-list.getPaddingTop(),child.getHeight(),height);
+        }else if(listRow>first && list.getChildCount()>0){
+            offset=Math.max(0,height-list.getChildAt(0).getHeight());
+        }
+        // Preserve the current viewport until the selected card crosses an edge.
+        if(child==null || child.getTop()-list.getPaddingTop()!=offset)
+            list.setSelectionFromTop(listRow,offset);
+        paintListFocus();
+    }
+    private void collectTargets(View v,List<View> out){
+        if(v==null || v.getVisibility()!=View.VISIBLE)return;
+        if(v instanceof ListView){
+            if(((ListView)v).getCount()>0)out.add(v);
+            return;
+        }
+        if(v instanceof Button || v instanceof CompoundButton || v instanceof SeekBar || v instanceof EditText){
+            out.add(v);
+            return;
+        }
+        if(v instanceof ViewGroup){
+            ViewGroup g=(ViewGroup)v;
+            for(int i=0;i<g.getChildCount();i++)collectTargets(g.getChildAt(i),out);
+        }
+    }
+    private void navigateUi(int dir){
+        View container=modal!=null?modalCard:page;
+        if(container==null || (modal==null && ("stream".equals(screen) || "ending".equals(screen) || signIn!=null)))return;
+        List<View> targets=new ArrayList<>();
+        collectTargets(container,targets);
+        if(targets.isEmpty())return;
+        if(uiFocus==null || !targets.contains(uiFocus)){
+            if(modal==null && "library".equals(screen) && list!=null && targets.contains(list)){
+                listRow=Math.max(0,Math.min(positions[tab],list.getCount()-1));
+                setUiFocus(list);
+                if(dir!=KeyEvent.KEYCODE_DPAD_UP && dir!=KeyEvent.KEYCODE_DPAD_DOWN)return;
+            }else {setUiFocus(targets.get(0));return;}
+        }
+        if(uiFocus==list && list!=null && list.getCount()>0){
+            if(dir==KeyEvent.KEYCODE_DPAD_DOWN){
+                if(listRow<list.getCount()-1){
+                    listRow++;
+                    scrollListRow();
+                }
+                return;
+            }
+            if(dir==KeyEvent.KEYCODE_DPAD_UP && listRow>0){
+                listRow--;
+                scrollListRow();
+                return;
+            }
+            if(dir==KeyEvent.KEYCODE_DPAD_LEFT || dir==KeyEvent.KEYCODE_DPAD_RIGHT)return;
+        }
+        if(uiFocus instanceof SeekBar){
+            SeekBar sb=(SeekBar)uiFocus;
+            if(dir==KeyEvent.KEYCODE_DPAD_LEFT){sb.setProgress(Math.max(1,sb.getProgress()-5));return;}
+            if(dir==KeyEvent.KEYCODE_DPAD_RIGHT){sb.setProgress(Math.min(100,sb.getProgress()+5));return;}
+        }
+        int[] curLoc=new int[2],candLoc=new int[2];
+        uiFocus.getLocationOnScreen(curLoc);
+        float cx=curLoc[0]+uiFocus.getWidth()/2f,cy=curLoc[1]+uiFocus.getHeight()/2f;
+        View best=null;
+        double bestScore=Double.MAX_VALUE;
+        for(View cand:targets){
+            if(cand==uiFocus)continue;
+            cand.getLocationOnScreen(candLoc);
+            float tx=candLoc[0]+cand.getWidth()/2f,ty=candLoc[1]+cand.getHeight()/2f;
+            float dx=tx-cx,dy=ty-cy;
+            double primary,cross;
+            switch(dir){
+                case KeyEvent.KEYCODE_DPAD_UP:if(dy>=-4)continue;primary=-dy;cross=Math.abs(dx);break;
+                case KeyEvent.KEYCODE_DPAD_DOWN:if(dy<=4)continue;primary=dy;cross=Math.abs(dx);break;
+                case KeyEvent.KEYCODE_DPAD_LEFT:if(dx>=-4)continue;primary=-dx;cross=Math.abs(dy);break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:if(dx<=4)continue;primary=dx;cross=Math.abs(dy);break;
+                default:continue;
+            }
+            double score=primary+3.0*cross;
+            if(score<bestScore){bestScore=score;best=cand;}
+        }
+        if(best==null && (dir==KeyEvent.KEYCODE_DPAD_UP || dir==KeyEvent.KEYCODE_DPAD_DOWN)){
+            int idx=targets.indexOf(uiFocus);
+            int next=dir==KeyEvent.KEYCODE_DPAD_DOWN?idx+1:idx-1;
+            if(next>=0 && next<targets.size())best=targets.get(next);
+        }
+        if(best!=null){
+            if(best==list && dir==KeyEvent.KEYCODE_DPAD_DOWN && list.getCount()>0)
+                listRow=Math.max(0,Math.min(positions[tab],list.getCount()-1));
+            setUiFocus(best);
+        }
+    }
+    private boolean activateUi(){
+        if(uiFocus==null || !uiFocus.isShown()){
+            navigateUi(KeyEvent.KEYCODE_DPAD_DOWN);
+            return true;
+        }
+        if(uiFocus==list && list!=null && listRow>=0 && listRow<list.getCount()){
+            remember();positions[tab]=listRow;detail((JSONObject)list.getItemAtPosition(listRow));
+            return true;
+        }
+        if(uiFocus instanceof CompoundButton){((CompoundButton)uiFocus).toggle();return true;}
+        if(uiFocus instanceof Button){uiFocus.performClick();return true;}
+        if(uiFocus instanceof EditText){
+            uiFocus.requestFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(uiFocus,0);
+            return true;
+        }
+        return true;
+    }
+    private Button styledButton(String label,int fill,int border,int pressed,int focusFill,int focusBorder,int fg,boolean bold,Runnable fn){
+        Button b=new Button(this);
+        b.setText(label);b.setTextSize(tv?14:13);b.setAllCaps(false);
+        b.setTypeface(bold?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(tv?40:38));b.setMinimumHeight(dp(tv?40:38));
+        b.setPadding(dp(12),dp(6),dp(12),dp(6));b.setTextColor(fg);b.setFocusable(true);
+        StateListDrawable d=new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_pressed},box(pressed,focusBorder,10));
+        d.addState(new int[]{android.R.attr.state_selected},box(focusFill,focusBorder,10,2));
+        d.addState(new int[]{android.R.attr.state_focused},box(focusFill,focusBorder,10,2));
+        d.addState(new int[]{},box(fill,border,10));
+        b.setBackground(d);
+        b.setOnClickListener(v->fn.run());
+        return b;
+    }
+    private Button button(String label,Runnable fn){
+        return styledButton(label,CARD,BORDER,MINT_BG,CARD_HI,MINT,INK,false,fn);
+    }
+    private Button primaryButton(String label,Runnable fn){
+        return styledButton(label,MINT,MINT,0xff4ac9ad,0xff89f6da,0xff2d8a7b,DARK_INK,true,fn);
+    }
+    private Button dangerButton(String label,Runnable fn){
+        return styledButton(label,DANGER_BG,0xff6e2b33,0xff4f2127,0xff4b2228,DANGER_FG,DANGER_FG,true,fn);
+    }
+    private void styleChip(Button b,boolean active){
+        b.setTextColor(active?MINT:SOFT);
+        b.setTypeface(active?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
+        StateListDrawable d=new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_pressed},box(MINT_BG,MINT,9));
+        d.addState(new int[]{android.R.attr.state_selected},box(active?MINT_BG:CARD_HI,MINT,9,2));
+        d.addState(new int[]{android.R.attr.state_focused},box(active?MINT_BG:CARD_HI,MINT,9,2));
+        d.addState(new int[]{},box(active?MINT_BG:SIDEBAR,active?MINT:BORDER,9));
+        b.setBackground(d);
+    }
+    private Button chipButton(String label,boolean active,Runnable fn){
+        Button b=new Button(this);
+        b.setText(label);b.setTextSize(tv?13:12);b.setAllCaps(false);
+        b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(dp(tv?38:34));b.setMinimumHeight(dp(tv?38:34));
+        b.setPadding(dp(10),dp(4),dp(10),dp(4));b.setFocusable(true);
+        styleChip(b,active);
+        b.setOnClickListener(v->fn.run());
+        return b;
+    }
+    private LinearLayout row(){
+        LinearLayout r=new LinearLayout(this);r.setGravity(Gravity.CENTER_VERTICAL);return r;
+    }
+    private void cell(LinearLayout r,View v){
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.setMargins(dp(3),dp(3),dp(3),dp(3));r.addView(v,p);
+    }
+    private int reset(String name){
+        generation++;
+        if(task!=null)task.cancel(true);
+        closeSignIn();closeModal();approvalLayout=null;
+        uiFocus=null;listRow=-1;stopRepeat();
+        screen=name;list=null;
+        root.removeAllViews();
+        page=new LinearLayout(this);page.setOrientation(LinearLayout.VERTICAL);
+        int margin=dp(tv?24:10);
+        page.setPadding(margin,dp(tv?14:6),margin,dp(tv?14:6));
+        root.addView(page,-1,-1);
+        status=text("",12,SOFT);
+        return generation;
+    }
+    private void fullscreen(){
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
+            View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+    @Override public void onWindowFocusChanged(boolean on){super.onWindowFocusChanged(on);if(on)fullscreen();}
+    @Override protected void onCreate(Bundle bundle){
+        super.onCreate(bundle);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
+        configureDevice(getResources().getConfiguration());
+        prefs=getSharedPreferences("settings",0);cloud=new Cloud(this);
+        root=new FrameLayout(this);root.setBackgroundColor(BG);setContentView(root);fullscreen();
+        int g=reset("start");
+        page.setGravity(Gravity.CENTER);
+        page.addView(brandRow(34,28),new LinearLayout.LayoutParams(-2,-2));
+        ProgressBar spin=new ProgressBar(this);
+        spin.getIndeterminateDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(dp(38),dp(38));
+        sp.topMargin=dp(18);sp.bottomMargin=dp(10);
+        page.addView(spin,sp);
+        TextView hint=text("Oturum kontrol ediliyor…",13,SOFT);
+        hint.setGravity(Gravity.CENTER);
+        page.addView(hint);
+        task=network.submit(()->{
+            try{cloud.restore();}catch(Exception ignored){}
+            later(g,()->{
+                if(cloud.signedIn()){library(false);return;}
+                if(bundle!=null && bundle.containsKey("approvalId")){
+                    long remaining=bundle.getLong("approvalDeadline")-SystemClock.elapsedRealtime();
+                    if(remaining>0 && remaining<=APPROVAL_LIFETIME){
+                        login(UUID.fromString(bundle.getString("approvalId")),bundle.getLong("approvalDeadline"),false);
+                        return;
+                    }
+                }
+                login();
+            });
+        });
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        if("login".equals(screen) && approvalId!=null && approvalDeadline>SystemClock.elapsedRealtime()){
+            out.putString("approvalId",approvalId.toString());
+            out.putLong("approvalDeadline",approvalDeadline);
+        }
+    }
+    private void openApproval(){
+        if(approvalDeadline<=SystemClock.elapsedRealtime()){
+            login(UUID.randomUUID(),SystemClock.elapsedRealtime()+APPROVAL_LIFETIME,true);
+            return;
+        }
+        try{
+            Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(approvalUrl(approvalId)));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(intent);
+            status.setText("Boosteroid’de onayladıktan sonra Crownsoid’e dön.");
+        }catch(ActivityNotFoundException | SecurityException e){
+            status.setText("Bağlantıyı açacak uygulama yok. QR kodunu başka cihazla tara.");
+        }
+    }
+    private void login(){
+        login(UUID.randomUUID(),SystemClock.elapsedRealtime()+APPROVAL_LIFETIME,false);
+    }
+    private void login(UUID id,long until,boolean openLink){
+        if(cloud.signedIn()){library(false);return;}
+        int g=reset("login");
+        approvalId=id;approvalDeadline=until;
+        LinearLayout r=row();
+        r.setGravity(Gravity.CENTER);
+        page.addView(r,new LinearLayout.LayoutParams(-1,0,1));
+
+        LinearLayout qrSlot=new LinearLayout(this);
+        qrSlot.setOrientation(LinearLayout.VERTICAL);
+        qrSlot.setGravity(Gravity.CENTER);
+        qrSlot.setPadding(dp(10),dp(10),dp(10),dp(10));
+        LinearLayout qrCard=new LinearLayout(this);
+        qrCard.setOrientation(LinearLayout.VERTICAL);
+        qrCard.setGravity(Gravity.CENTER);
+        qrCard.setBackground(cardBox());
+        qrCard.setPadding(dp(14),dp(14),dp(14),dp(12));
+        FrameLayout qrWrap=new FrameLayout(this);
+        qrWrap.setBackground(box(Color.WHITE,0,14));
+        qrWrap.setPadding(dp(10),dp(10),dp(10),dp(10));
+        ImageView qr=new ImageView(this);qr.setContentDescription("Boosteroid giriş kodu");
+        qr.setAdjustViewBounds(true);qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qrWrap.addView(qr,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+        qrCard.addView(qrWrap,new LinearLayout.LayoutParams(-1,0,1));
+        TextView domain=text("cloud.boosteroid.com",12,MUTED);
+        domain.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dpDomain=new LinearLayout.LayoutParams(-2,-2);
+        dpDomain.topMargin=dp(8);
+        qrCard.addView(domain,dpDomain);
+        qrSlot.addView(qrCard,new LinearLayout.LayoutParams(-1,-1));
+        r.addView(qrSlot,new LinearLayout.LayoutParams(0,-1,2));
+
+        ScrollView scroll=new ScrollView(this);
+        scroll.setFillViewport(true);
+        r.addView(scroll,new LinearLayout.LayoutParams(0,-1,3));
+        approvalLayout=r;configureDevice(getResources().getConfiguration());
+        LinearLayout infoWrap=new LinearLayout(this);
+        infoWrap.setOrientation(LinearLayout.VERTICAL);
+        infoWrap.setGravity(Gravity.CENTER_VERTICAL);
+        infoWrap.setPadding(dp(12),dp(10),dp(12),dp(10));
+        scroll.addView(infoWrap);
+        LinearLayout info=new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setBackground(cardBox());
+        info.setPadding(dp(18),dp(18),dp(18),dp(16));
+        infoWrap.addView(info,new LinearLayout.LayoutParams(-1,-2));
+        info.addView(brandRow(28,22));
+        LinearLayout eye=eyebrow("BOOSTEROID");
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-2,-2);
+        ep.topMargin=dp(12);
+        info.addView(eye,ep);
+        TextView heading=text("Boosteroid’e giriş yap",22,INK);
+        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setPadding(0,dp(4),0,dp(4));
+        info.addView(heading);
+        TextView desc=text("QR kodunu tara veya bu cihazda Boosteroid’i aç. E-posta ve şifreni yalnızca cloud.boosteroid.com üzerinde gir.",13,SOFT);
+        desc.setPadding(0,0,0,dp(12));
+        desc.setLineSpacing(0,1.2f);
+        info.addView(desc);
+        Button direct=primaryButton("E-posta ve şifre ile giriş",this::showSignIn);
+        info.addView(direct,new LinearLayout.LayoutParams(-1,-2));
+        Button link=button("Tarayıcıda giriş yap",this::openApproval);
+        LinearLayout.LayoutParams lpLink=new LinearLayout.LayoutParams(-1,-2);
+        lpLink.topMargin=dp(8);info.addView(link,lpLink);
+        Button renew=button("Yeni kod oluştur",this::login);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin=dp(8);info.addView(renew,params);
+        direct.requestFocus();
+        LinearLayout statusLine=row();
+        LinearLayout.LayoutParams slp=new LinearLayout.LayoutParams(-1,-2);
+        slp.topMargin=dp(12);
+        LinearLayout.LayoutParams dotP=new LinearLayout.LayoutParams(dp(8),dp(8));
+        dotP.rightMargin=dp(8);
+        statusLine.addView(liveDot(MINT),dotP);
+        status.setTextColor(MINT);
+        status.setPadding(0,0,0,0);
+        statusLine.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        info.addView(statusLine,slp);
+        status.setText("Onay bekleniyor…");
+        task=network.submit(()->{
+            try{
+                BitMatrix mat=new MultiFormatWriter().encode(approvalUrl(id),BarcodeFormat.QR_CODE,640,640);
+                Bitmap image=Bitmap.createBitmap(640,640,Bitmap.Config.RGB_565);
+                for(int y=0;y<640;y++)for(int x=0;x<640;x++)image.setPixel(x,y,mat.get(x,y)?Color.BLACK:Color.WHITE);
+                later(g,()->qr.setImageBitmap(image));
+            }catch(Exception e){
+                later(g,()->status.setText("QR oluşturulamadı. Bu cihazda giriş yapabilirsin."));
+            }
+            try{
+                while(generation==g && SystemClock.elapsedRealtime()<until){
+                    Thread.sleep(3000);
+                    if(generation!=g || SystemClock.elapsedRealtime()>=until)break;
+                    try{
+                        if(cloud.poll(id.toString(),()->generation==g && SystemClock.elapsedRealtime()<until)){
+                            later(g,()->{approvalId=null;library(false);});return;
+                        }
+                    }catch(java.io.IOException offline){
+                        later(g,()->status.setText("Bağlantı bekleniyor. Tekrar denenecek…"));
+                    }
+                }
+                later(g,()->{closeSignIn();qr.setImageDrawable(null);status.setText("Süre doldu. Yeni kod oluştur veya giriş yap.");});
+            }catch(Exception e){
+                later(g,()->{closeSignIn();approvalDeadline=0;qr.setImageDrawable(null);status.setText(error(e));});
+            }
+        });
+        if(openLink)openApproval();
+    }
+    private void library(boolean focusList){
+        int g=reset("library");
+        LinearLayout nav=row();
+        nav.setBackground(box(SIDEBAR,BORDER,12));
+        nav.setPadding(dp(6),dp(5),dp(6),dp(5));
+        boolean wide=tv || getResources().getConfiguration().screenWidthDp>=600;
+        if(wide){
+            LinearLayout brand=brandRow(24,17);
+            brand.setPadding(dp(6),0,dp(10),0);
+            nav.addView(brand);
+        }
+        LinearLayout.LayoutParams navP=new LinearLayout.LayoutParams(-1,-2);
+        navP.bottomMargin=dp(6);
+        page.addView(nav,navP);
+        for(int i=0;i<TABS.length;i++){
+            int n=i;
+            boolean active=tab==n;
+            Button b=chipButton(TABS[i],active,()->{
+                if(n==3)settings();
+                else{remember();tab=n;library(true);}
+            });
+            cell(nav,b);
+            if(active)b.requestFocus();
+        }
+        resumeGame=primaryButton("Açık oyuna devam et",()->{
+            if(activeGame!=null)startGame(activeGame.game,activeGame.session);
+        });
+        sessionBar=row();
+        sessionBar.setBackground(box(MINT_BG,MINT,12));
+        sessionBar.setPadding(dp(10),dp(6),dp(8),dp(6));
+        LinearLayout.LayoutParams dotLp=new LinearLayout.LayoutParams(dp(9),dp(9));
+        dotLp.rightMargin=dp(8);
+        sessionBar.addView(liveDot(MINT),dotLp);
+        LinearLayout.LayoutParams resLp=new LinearLayout.LayoutParams(0,-2,1);
+        resLp.rightMargin=dp(6);
+        sessionBar.addView(resumeGame,resLp);
+        sessionBar.addView(dangerButton("Sonlandır",()->{
+            if(activeGame!=null)confirmEnd(activeGame.game,activeGame.session);
+        }),new LinearLayout.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams sbP=new LinearLayout.LayoutParams(-1,-2);
+        sbP.bottomMargin=dp(6);
+        page.addView(sessionBar,sbP);
+        updateResume();
+        LinearLayout searchBar=row();
+        searchBar.setBackground(box(CARD,BORDER,10));
+        searchBar.setPadding(dp(8),dp(2),dp(4),dp(2));
+        TextView mag=text("⌕",16,MUTED);
+        mag.setPadding(dp(2),0,dp(4),0);
+        searchBar.addView(mag);
+        EditText query=new EditText(this);
+        query.setHint("Oyun ara…");query.setSingleLine(true);query.setText(search);
+        query.setBackground(focusHighlight());query.setPadding(dp(8),dp(6),dp(8),dp(6));
+        query.setTextSize(13);
+        query.setTextColor(INK);query.setHintTextColor(MUTED);
+        query.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        query.setOnEditorActionListener((v,action,event)->{
+            getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(v.getWindowToken(),0);
+            if(list.getCount()>0)setUiFocus(list);
+            return true;
+        });
+        query.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void afterTextChanged(android.text.Editable s){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                if(g!=generation)return;
+                search=s.toString();
+                Arrays.fill(positions,0);
+                if(cache.containsKey(tab))show(cache.get(tab),false);
+            }
+        });
+        cell(searchBar,query);
+        Button clearBtn=styledButton("×",0xff182435,BORDER,CARD_HI,CARD_HI,MINT,SOFT,true,()->query.setText(""));
+        clearBtn.setMinimumHeight(dp(32));clearBtn.setMinHeight(dp(32));
+        clearBtn.setPadding(dp(8),dp(2),dp(8),dp(2));
+        searchBar.addView(clearBtn,new LinearLayout.LayoutParams(dp(36),-2));
+        LinearLayout.LayoutParams qP=new LinearLayout.LayoutParams(-1,-2);
+        qP.bottomMargin=dp(4);
+        page.addView(searchBar,qP);
+        status.setTextSize(12);status.setTextColor(SOFT);
+        status.setTypeface(Typeface.DEFAULT_BOLD);
+        status.setPadding(dp(4),dp(2),dp(4),dp(4));
+        page.addView(status);
+        list=new ListView(this);list.setDivider(new ColorDrawable(Color.TRANSPARENT));list.setDividerHeight(dp(7));
+        list.setOnScrollListener(new AbsListView.OnScrollListener(){
+            private boolean scrolling;
+            public void onScrollStateChanged(AbsListView v,int state){
+                scrolling=state!=SCROLL_STATE_IDLE;
+                if(state==SCROLL_STATE_TOUCH_SCROLL && v==list){stopRepeat();setUiFocus(null);}
+            }
+            public void onScroll(AbsListView v,int first,int visible,int total){
+                if(scrolling && v==list && uiFocus!=list && visible>0 && (listRow<first || listRow>=first+visible)){
+                    positions[tab]=listRow=first;
+                }
+            }
+        });
+        list.setSelector(box(0x00000000));list.setDrawSelectorOnTop(false);
+        list.setOnItemClickListener((parent,v,pos,id)->{remember();positions[tab]=pos;detail((JSONObject)parent.getItemAtPosition(pos));});
+        page.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+        if(cache.containsKey(tab))show(cache.get(tab),focusList);
+        if(!isStopped)refreshActive(g);
+        sync(g,tab,focusList);
+    }
+    private void refreshActive(int g){
+        network.execute(()->{
+            if(g!=generation)return;
+            try{
+                Launch.Active current=Launch.current(cloud::call);
+                later(g,()->{activeGame=current;updateResume();});
+            }catch(Exception e){
+                errorAt(g,e);
+            }
+        });
+    }
+    private void remember(){
+        if(list==null || list.getCount()==0)return;
+        if(uiFocus==list && listRow>=0)positions[tab]=Math.min(listRow,list.getCount()-1);
+        else positions[tab]=Math.max(0,list.getSelectedItemPosition()>=0?list.getSelectedItemPosition():list.getFirstVisiblePosition());
+    }
+    private void sync(int g,int active,boolean focusList){
+        if(g!=generation)return;
+        if(isStopped){ui.postDelayed(()->sync(g,active,focusList),15000);return;}
+        if(list.getCount()==0)status.setText("Kütüphane eşitleniyor…");
+        task=network.submit(()->{
+            try{
+                List<JSONObject> games=cloud.library(active);
+                later(g,()->{
+                    remember();
+                    cache.put(active,games);
+                    updateResume();
+                    show(games,!queryFocused() && (focusList || list.hasFocus()));
+                });
+            }catch(Exception e){errorAt(g,e);}
+            later(g,()->ui.postDelayed(()->sync(g,active,false),60000));
+        });
+    }
+    private boolean queryFocused(){return getCurrentFocus() instanceof EditText;}
+    static String normalizeTitle(String value){
+        return java.text.Normalizer.normalize(value.trim().toLowerCase(Locale.ROOT),java.text.Normalizer.Form.NFD)
+            .replaceAll("\\p{M}+","").replace('ı','i');
+    }
+    private void show(List<JSONObject> source,boolean focusList){
+        String term=normalizeTitle(search);
+        List<JSONObject> games=new ArrayList<>();
+        for(JSONObject game:source)if(term.isEmpty() || normalizeTitle(title(game)).contains(term))games.add(game);
+        status.setText(games.isEmpty() && !term.isEmpty()?"Oyun bulunamadı":(tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+" oyun");
+        list.setAdapter(new ArrayAdapter<JSONObject>(this,android.R.layout.simple_list_item_1,games){
+            public View getView(int pos,View old,ViewGroup parent){
+                JSONObject game=getItem(pos);
+                GameCard card=old instanceof GameCard?(GameCard)old:new GameCard();
+                card.bindGame(game,uiFocus==list && pos==listRow);
+                return card;
+            }
+        });
+        if(!games.isEmpty()){
+            listRow=Math.min(positions[tab],games.size()-1);
+            if(focusList || uiFocus==list)setUiFocus(list);
+            else list.setSelection(listRow);
+        }
+    }
+    private final Covers covers=new Covers();
+    private final class GameCard extends LinearLayout {
+        final ImageView art=new ImageView(MainActivity.this);
+        final TextView titleView=text("",15,INK),storeView=badge("Boosteroid",0xff182435,SOFT),badgeView=text("",17,MINT),chev=text("›",24,MUTED);
+        GameCard(){
+            super(MainActivity.this);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(dp(9),dp(8),dp(12),dp(8));
+            FrameLayout tile=new FrameLayout(MainActivity.this);
+            tile.setBackground(box(MINT_BG,0xff1f5950,10));tile.setClipToOutline(true);
+            badgeView.setGravity(Gravity.CENTER);
+            badgeView.setTypeface(Typeface.DEFAULT_BOLD);
+            tile.addView(badgeView,-1,-1);
+            art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            tile.addView(art,-1,-1);
+            addView(tile,dp(tv?90:78),dp(tv?64:58));
+            LinearLayout labels=new LinearLayout(MainActivity.this);
+            labels.setOrientation(VERTICAL);labels.setPadding(dp(11),0,dp(6),0);
+            titleView.setTypeface(Typeface.DEFAULT_BOLD);
+            titleView.setSingleLine();titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            titleView.setPadding(0,0,0,dp(4));
+            labels.addView(titleView,-1,-2);
+            labels.addView(storeView,new LinearLayout.LayoutParams(-2,-2));
+            addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+            chev.setTypeface(Typeface.DEFAULT_BOLD);
+            chev.setPadding(dp(4),0,0,0);
+            addView(chev);
+        }
+        private boolean highlighted;
+        void highlight(boolean focused){
+            if(getBackground()!=null && highlighted==focused)return;
+            highlighted=focused;
+            setBackground(focused?rowHighlight():box(CARD,BORDER,12));
+            storeView.setTextColor(focused?MINT:SOFT);
+            storeView.setBackground(box(focused?MINT_BG:0xff182435,focused?0xff1f5950:BORDER,6));
+            chev.setTextColor(focused?MINT:MUTED);
+        }
+        void bindGame(JSONObject game,boolean focused){
+            highlight(focused);
+            String name=title(game);
+            titleView.setText(name);
+            String initials="";
+            for(String part:name.trim().split("\\s+")){
+                if(!part.isEmpty() && initials.length()<2)initials+=part.substring(0,part.offsetByCodePoints(0,1));
+            }
+            badgeView.setText(initials.toUpperCase(Locale.ROOT));
+            String store=field(game,"store","platform","storeName","platformName");
+            for(String k:new String[]{"store","platform"})if(game.optJSONObject(k)!=null){
+                store=field(game.optJSONObject(k),"name","title","slug");
+                if(!store.isEmpty())break;
+            }
+            storeView.setText(store.isEmpty()?"Boosteroid":store);
+            covers.bind(art,Covers.find(game));
+        }
+    }
+    private void detail(JSONObject selected){
+        int g=reset("detail");
+        LinearLayout hero=new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setBackground(cardBox());
+        hero.setPadding(dp(14),dp(14),dp(14),dp(14));
+        FrameLayout tile=new FrameLayout(this);
+        tile.setBackground(box(MINT_BG,0xff1f5950,12));tile.setClipToOutline(true);
+        TextView initialsView=text("",26,MINT);
+        initialsView.setTypeface(Typeface.DEFAULT_BOLD);initialsView.setGravity(Gravity.CENTER);
+        String name=title(selected);
+        String init="";
+        for(String part:name.trim().split("\\s+"))if(!part.isEmpty() && init.length()<2)init+=part.substring(0,part.offsetByCodePoints(0,1));
+        initialsView.setText(init.toUpperCase(Locale.ROOT));
+        tile.addView(initialsView,-1,-1);
+        ImageView heroArt=new ImageView(this);
+        heroArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        tile.addView(heroArt,-1,-1);
+        covers.bind(heroArt,Covers.find(selected));
+        hero.addView(tile,dp(tv?132:96),dp(tv?96:72));
+        LinearLayout meta=new LinearLayout(this);
+        meta.setOrientation(LinearLayout.VERTICAL);
+        meta.setPadding(dp(14),0,0,0);
+        meta.addView(eyebrow(TABS[tab].toUpperCase(Locale.ROOT)+"  /  OYUN"));
+        TextView hTitle=text(name,tv?20:17,INK);
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hTitle.setPadding(0,dp(4),0,dp(5));
+        meta.addView(hTitle);
+        String store=field(selected,"store","platform","storeName","platformName");
+        for(String k:new String[]{"store","platform"})if(selected.optJSONObject(k)!=null){
+            store=field(selected.optJSONObject(k),"name","title","slug");
+            if(!store.isEmpty())break;
+        }
+        meta.addView(badge(store.isEmpty()?"Boosteroid":store,MINT_BG,MINT),new LinearLayout.LayoutParams(-2,-2));
+        status.setTextSize(12);status.setTextColor(SOFT);status.setPadding(0,dp(6),0,0);
+        meta.addView(status);
+        hero.addView(meta,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams heroP=new LinearLayout.LayoutParams(-1,-2);
+        heroP.bottomMargin=dp(10);
+        page.addView(hero,heroP);
+
+        LinearLayout bar=row();
+        boolean same=activeGame!=null && activeGame.game==id(selected);
+        Button play=primaryButton(same?"Oyuna devam et":"Yayını başlat",()->startGame(id(selected),same?activeGame.session:null));
+        cell(bar,play);cell(bar,button("← Listeye dön",()->library(true)));
+        LinearLayout.LayoutParams barP=new LinearLayout.LayoutParams(-1,-2);
+        barP.bottomMargin=dp(8);
+        page.addView(bar,barP);
+        play.requestFocus();
+        if(activeGame!=null && !same){
+            TextView warn=text("Başlatıldığında açık oyun oturumu sonlandırılacak.",12,WARN);
+            warn.setBackground(box(0xff2c2313,WARN,10));
+            warn.setPadding(dp(12),dp(8),dp(12),dp(8));
+            LinearLayout.LayoutParams wp=new LinearLayout.LayoutParams(-1,-2);
+            wp.bottomMargin=dp(8);
+            page.addView(warn,wp);
+        }
+        ScrollView sc=new ScrollView(this);sc.setFocusable(true);
+        LinearLayout aboutCard=new LinearLayout(this);
+        aboutCard.setOrientation(LinearLayout.VERTICAL);
+        aboutCard.setBackground(cardBox());
+        aboutCard.setPadding(dp(14),dp(12),dp(14),dp(14));
+        TextView aboutHead=text("Oyun hakkında",14,INK);
+        aboutHead.setTypeface(Typeface.DEFAULT_BOLD);
+        aboutHead.setPadding(0,0,0,dp(6));
+        aboutCard.addView(aboutHead);
+        TextView info=text("Açıklama yükleniyor…",14,0xffd2deed);
+        info.setLineSpacing(0,1.25f);
+        info.setPadding(0,0,0,0);
+        aboutCard.addView(info);
+        sc.addView(aboutCard);
+        page.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+        task=network.submit(()->{
+            try{
+                JSONObject game=game(cloud.get(APPS+"/"+id(selected)));
+                later(g,()->{
+                    if(!Covers.find(game).isEmpty())covers.bind(heroArt,Covers.find(game));
+                    String pub=field(game,"publisher","developer");
+                    String genre=field(game,"genre","category");
+                    status.setText(pub.isEmpty()?genre:genre.isEmpty()?pub:pub+"   •   "+genre);
+                    String desc=field(game,"description","shortDescription","summary");
+                    info.setText(desc.isEmpty()?"Bu oyun için açıklama bulunamadı.":android.text.Html.fromHtml(desc,0));
+                });
+            }catch(Exception e){errorAt(g,e);}
+        });
+    }
+    private LinearLayout settingCard(String title){
+        LinearLayout card=new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(cardBox());
+        card.setPadding(dp(14),dp(12),dp(14),dp(12));
+        if(title!=null && !title.isEmpty()){
+            TextView lbl=text(title,13,INK);
+            lbl.setTypeface(Typeface.DEFAULT_BOLD);
+            lbl.setPadding(0,0,0,dp(8));
+            card.addView(lbl);
+        }
+        return card;
+    }
+    private LinearLayout.LayoutParams cardMargin(){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.bottomMargin=dp(8);
+        return lp;
+    }
+    private void settings(){
+        remember();reset("settings");
+        LinearLayout header=row();
+        header.setBackground(box(SIDEBAR,BORDER,12));
+        header.setPadding(dp(6),dp(5),dp(6),dp(5));
+        Button backBtn=button("← Kütüphane",()->library(false));
+        header.addView(backBtn,new LinearLayout.LayoutParams(-2,-2));
+        TextView headTitle=text("Yayın ayarları",tv?18:16,INK);
+        headTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        headTitle.setGravity(Gravity.CENTER);
+        header.addView(headTitle,new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(dangerButton("Çıkış yap",this::signOut),new LinearLayout.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);
+        hp.bottomMargin=dp(8);
+        page.addView(header,hp);
+
+        ScrollView scroll=new ScrollView(this);
+        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(panel);
+
+        // 1. Çözünürlük
+        LinearLayout resCard=settingCard(null);
+        LinearLayout resRow=row();
+        TextView resLbl=text("Çözünürlük",14,INK);
+        resLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        resRow.addView(resLbl,new LinearLayout.LayoutParams(0,-2,1));
+        int resIdx=pref("res",1);
+        if(resIdx<0 || resIdx>=HEIGHT.length)resIdx=1;
+        Button resolution=button(WIDTH[resIdx]+" × "+HEIGHT[resIdx]+"  ›",()->{});
+        resolution.setOnClickListener(v->{
+            int next=set("res",(pref("res",1)+1)%HEIGHT.length);
+            resolution.setText(WIDTH[next]+" × "+HEIGHT[next]+"  ›");
+        });
+        resRow.addView(resolution,new LinearLayout.LayoutParams(-2,-2));
+        resCard.addView(resRow);
+        panel.addView(resCard,cardMargin());
+
+        // 2. Kare hızı (segmented pills matching settings.png)
+        LinearLayout fpsCard=settingCard("Kare hızı");
+        LinearLayout fpsRow=row();
+        Button[] fpsChips=new Button[FPS.length];
+        int currentFps=pref("fps",1);
+        for(int i=0;i<FPS.length;i++){
+            int idx=i;
+            fpsChips[i]=chipButton(FPS[i]+" FPS",currentFps==i,()->{
+                set("fps",idx);
+                for(int j=0;j<fpsChips.length;j++)styleChip(fpsChips[j],j==idx);
+            });
+            cell(fpsRow,fpsChips[i]);
+        }
+        fpsCard.addView(fpsRow);
+        panel.addView(fpsCard,cardMargin());
+
+        // 3. Codec & Çözücü
+        LinearLayout decCard=settingCard("Video akışı");
+        LinearLayout decRow=row();
+        int codecIdx=pref("codec",0);
+        if(codecIdx<0 || codecIdx>=CODECS.length)codecIdx=0;
+        Button codec=button("Codec: "+CODECS[codecIdx],()->{});
+        codec.setOnClickListener(v->{
+            int current=pref("codec",0);
+            if(current<0 || current>=CODECS.length)current=0;
+            codec.setText("Codec: "+CODECS[set("codec",(current+1)%CODECS.length)]);
+        });
+        cell(decRow,codec);
+        int decoderIdx=pref("decoder",0);
+        if(decoderIdx<0 || decoderIdx>=DECODERS.length)decoderIdx=0;
+        Button decoder=button("Çözücü: "+DECODERS[decoderIdx],()->{});
+        decoder.setOnClickListener(v->{
+            int current=pref("decoder",0);
+            if(current<0 || current>=DECODERS.length)current=0;
+            decoder.setText("Çözücü: "+DECODERS[set("decoder",(current+1)%DECODERS.length)]);
+        });
+        cell(decRow,decoder);
+        decCard.addView(decRow);
+        panel.addView(decCard,cardMargin());
+
+        // 4. Ses seviyesi (segmented pills)
+        LinearLayout audioCard=settingCard("Ses seviyesi (Hoparlör kazancı)");
+        LinearLayout audioRow=row();
+        Button[] audioChips=new Button[AUDIO_PCT.length];
+        int audioIdx=pref("audio",1);
+        if(audioIdx<0 || audioIdx>=AUDIO_PCT.length)audioIdx=1;
+        for(int i=0;i<AUDIO_PCT.length;i++){
+            int idx=i;
+            audioChips[i]=chipButton(AUDIO_PCT[i]+"%",audioIdx==i,()->{
+                set("audio",idx);
+                for(int j=0;j<audioChips.length;j++)styleChip(audioChips[j],j==idx);
+            });
+            cell(audioRow,audioChips[i]);
+        }
+        audioCard.addView(audioRow);
+        panel.addView(audioCard,cardMargin());
+
+        // 5. Bitrate slider
+        LinearLayout rateCard=settingCard(null);
+        LinearLayout rateHead=row();
+        TextView rateLbl=text("Bağlantı hızı (bitrate)",14,INK);
+        rateLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        rateHead.addView(rateLbl,new LinearLayout.LayoutParams(0,-2,1));
+        TextView rateVal=text(pref("rate",20)+" Mbps",15,MINT);
+        rateVal.setTypeface(Typeface.DEFAULT_BOLD);
+        rateHead.addView(rateVal);
+        rateCard.addView(rateHead);
+        SeekBar seek=new SeekBar(this);seek.setMin(1);seek.setMax(100);seek.setProgress(pref("rate",20));
+        seek.setKeyProgressIncrement(1);seek.setFocusable(true);
+        seek.setBackground(focusHighlight());
+        seek.getProgressDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+        seek.getThumb().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int value,boolean user){rateVal.setText(set("rate",value)+" Mbps");}
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+        });
+        LinearLayout.LayoutParams seekP=new LinearLayout.LayoutParams(-1,dp(36));
+        seekP.topMargin=dp(6);
+        rateCard.addView(seek,seekP);
+        LinearLayout rateBounds=row();
+        TextView lo=text("1 Mbps",11,MUTED),hi=text("100 Mbps",11,MUTED);
+        rateBounds.addView(lo,new LinearLayout.LayoutParams(0,-2,1));
+        rateBounds.addView(hi);
+        rateCard.addView(rateBounds);
+        panel.addView(rateCard,cardMargin());
+
+        // 6. Performans göstergesi toggle switch
+        LinearLayout hudCard=settingCard(null);
+        LinearLayout hudRow=row();
+        TextView hudLbl=text("Performans göstergesi",14,INK);
+        hudLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        hudRow.addView(hudLbl,new LinearLayout.LayoutParams(0,-2,1));
+        Switch toggle=new Switch(this);
+        toggle.setBackground(focusHighlight());
+        toggle.setPadding(dp(8),dp(4),dp(8),dp(4));
+        toggle.setChecked(prefs.getBoolean("overlay",true));
+        ColorStateList thumbTint=new ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},
+            new int[]{MINT,0xffd0dceb});
+        ColorStateList trackTint=new ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},
+            new int[]{0x881f5950,BORDER});
+        toggle.setThumbTintList(thumbTint);
+        toggle.setTrackTintList(trackTint);
+        toggle.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("overlay",on).apply());
+        hudRow.addView(toggle);
+        hudCard.addView(hudRow);
+        panel.addView(hudCard,cardMargin());
+
+        TextView note=text("Tercihler bu cihazda saklanır ve sonraki yayında uygulanır.",12,MUTED);
+        note.setPadding(dp(6),dp(2),dp(6),dp(6));
+        panel.addView(note);
+        backBtn.requestFocus();
+    }
+
+    private ScrollView loading;
+    private LinearLayout loadingCard;
+    private void startGame(long id,String resumeSession){
+        int g=reset("queue");
+        root.removeView(page);
+        loading=new ScrollView(this);
+        loading.setFillViewport(true);
+        loading.setBackgroundColor(BG);
+        loading.addView(page,-1,-2);
+        root.addView(loading,-1,-1);
+        controls=new TouchControls(this,getSystemService(InputManager.class),this::streamMenu,this::openSystemKeyboard,!tv,supportsPip()?this::openPip:null);
+        root.addView(controls,-1,-1);
+        page.setGravity(Gravity.CENTER);
+        page.setBackgroundColor(BG);
+        LinearLayout card=new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(cardBox());
+        card.setPadding(dp(22),dp(22),dp(22),dp(20));
+        loadingCard=card;
+        card.addView(brandRow(26,20),new LinearLayout.LayoutParams(-2,-2));
+        LinearLayout eye=eyebrow("BOOSTEROID");
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-2,-2);
+        ep.topMargin=dp(12);
+        card.addView(eye,ep);
+        ProgressBar spin=new ProgressBar(this);
+        spin.getIndeterminateDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(dp(44),dp(44));
+        sp.topMargin=dp(14);sp.bottomMargin=dp(10);
+        card.addView(spin,sp);
+        status.setGravity(Gravity.CENTER);status.setTextSize(14);status.setTextColor(INK);
+        card.addView(status,new LinearLayout.LayoutParams(-1,-2));
+        Button cancel=button("İptal",()->stopGame(""));
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);
+        cp.topMargin=dp(14);
+        card.addView(cancel,cp);cancel.requestFocus();
+        int maxW=Math.min(dp(380),getResources().getDisplayMetrics().widthPixels-dp(32));
+        page.addView(card,new LinearLayout.LayoutParams(maxW,-2));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Launch request=new Launch(cloud,id);request.resumeSession=resumeSession;launch=request;
+        task=network.submit(()->{
+            try{
+                request.open(msg->later(g,()->status.setText(msg)));
+                later(g,()->play(g,request));
+            }catch(LoginRequired expired){later(g,this::authError);}
+            catch(Exception e){later(g,()->stopGame(error(e)));}
+        });
+    }
+    private boolean supportsPip(){
+        return !tv && getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+    private void openPip(){
+        if(!supportsPip() || !"stream".equals(screen) || isInPictureInPictureMode() || input==null)return;
+        closeSystemKeyboard();
+        closeModal();
+        controls.release();
+        if(video.hasPointerCapture())video.releasePointerCapture();
+        android.util.Rational aspect=new android.util.Rational(Math.max(1,streamW),Math.max(1,streamH));
+        if(aspect.floatValue()<0.43f || aspect.floatValue()>2.38f)aspect=new android.util.Rational(16,9);
+        PictureInPictureParams.Builder params=new PictureInPictureParams.Builder().setAspectRatio(aspect);
+        Rect source=new Rect();
+        if(video.getGlobalVisibleRect(source))params.setSourceRectHint(source);
+        try{
+            if(enterPictureInPictureMode(params.build()))return;
+        }catch(IllegalStateException | IllegalArgumentException | SecurityException ignored){}
+        Toast.makeText(this,"Resim içinde resim iznini kontrol et.",Toast.LENGTH_SHORT).show();
+    }
+    @Override protected void onUserLeaveHint(){
+        super.onUserLeaveHint();
+        if("stream".equals(screen) && modal==null)openPip();
+    }
+    @Override public void onPictureInPictureModeChanged(boolean small,Configuration config){
+        super.onPictureInPictureModeChanged(small,config);
+        if(controls!=null)controls.setVisibility(small?View.GONE:View.VISIBLE);
+        if(hud!=null)hud.setVisibility(!small && overlay && "stream".equals(screen)?View.VISIBLE:View.GONE);
+        if(!small)fullscreen();
+    }
+    private void openSystemKeyboard(){
+        if(editor!=null || input==null || isInPictureInPictureMode())return;
+        if(video.hasPointerCapture())video.releasePointerCapture();
+        controls.release();
+        final Input target=input;
+        final Stream session=stream;
+        LinearLayout body=new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setBackground(box(CARD,BORDER,14));
+        body.setPadding(dp(12),dp(10),dp(12),dp(10));
+        EditText field=new EditText(this);
+        field.setHint("Metni kontrol et ve gönder");
+        field.setSingleLine(true);
+        field.setTextColor(INK);field.setHintTextColor(MUTED);
+        field.setBackground(box(SIDEBAR,BORDER,10));
+        field.setPadding(dp(12),dp(9),dp(12),dp(9));
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI |
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
+            android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        body.addView(field,-1,-2);
+        AlertDialog dialog=new AlertDialog.Builder(this).setView(body).create();
+        editor=dialog;
+        LinearLayout actions=row();
+        cell(actions,button("Yapıştır",()->{
+            if(!field.onTextContextMenuItem(android.R.id.pasteAsPlainText))
+                Toast.makeText(this,"Panoda metin bulunamadı.",Toast.LENGTH_SHORT).show();
+        }));
+        cell(actions,button("Kopyala",()->{
+            if(field.length()==0)return;
+            if(!field.hasSelection())field.selectAll();
+            field.onTextContextMenuItem(android.R.id.copy);
+        }));
+        cell(actions,button("Kapat",dialog::dismiss));
+        body.addView(actions);
+        LinearLayout send=row();
+        Runnable paste=()->{
+            if(session!=stream || target!=input)return;
+            String value=field.getText().toString();
+            if(value.isEmpty())return;
+            if(value.length()>2048){field.setError("En fazla 2048 karakter gönderilebilir.");return;}
+            if(session.paste(value))dialog.dismiss();
+            else field.setError("Gönderilemedi. Bağlantıyı kontrol et.");
+        };
+        cell(send,primaryButton("Gönder",paste));
+        cell(send,button("Tuşla yaz",()->{
+            if(target!=input || field.length()==0)return;
+            String value=field.getText().toString();
+            if(!Input.canType(value)){field.setError("En fazla 128 ASCII karakter. Diğer metinler için Gönder’i kullan.");return;}
+            for(int i=0;i<value.length();i++)target.typeChar(value.charAt(i));
+            dialog.dismiss();
+        }));
+        cell(send,button("Enter",()->{if(target==input)target.keyPair(13);dialog.dismiss();}));
+        body.addView(send);
+        field.setOnEditorActionListener((v,action,event)->{
+            if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){paste.run();return true;}
+            return false;
+        });
+        dialog.setOnDismissListener(d->{field.setText("");if(editor==dialog)editor=null;});
+        dialog.setOnShowListener(d->{
+            Window window=dialog.getWindow();
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setGravity(Gravity.TOP);
+            window.setLayout(Math.min(dp(520),getResources().getDisplayMetrics().widthPixels),-2);
+            field.requestFocus();
+            field.post(()->{
+                if(editor==dialog && dialog.isShowing())getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .showSoftInput(field,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE |
+            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.show();
+    }
+    private void closeSystemKeyboard(){
+        if(editor!=null){editor.dismiss();editor=null;}
+    }
+    private void play(int g,Launch request){
+        try{
+            if(!initialized){
+                PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(getApplicationContext()).createInitializationOptions());
+                initialized=true;
+            }
+            status.setText("Yayın sunucusuna bağlanılıyor…");
+            int res=pref("res",1);
+            streamW=WIDTH[res];streamH=HEIGHT[res];
+            video=new SurfaceViewRenderer(this);
+            EglBase egl=EglBase.create();
+            video.init(egl.getEglBaseContext(),new RendererCommon.RendererEvents(){
+                public void onFrameResolutionChanged(int width,int height,int rotation){
+                    int rw=(rotation%180!=0)?height:width;
+                    int rh=(rotation%180!=0)?width:height;
+                    streamW=rw;streamH=rh;
+                    later(g,()->{if(input!=null)input.setVideoSize(rw,rh);});
+                }
+                public void onFirstFrameRendered(){
+                    later(g,()->{
+                        if(!"queue".equals(screen))return;
+                        stream.rendered=true;
+                        screen="stream";
+                        root.removeView(loading);
+                        loading=null;
+                        hud.setVisibility(overlay?View.VISIBLE:View.GONE);
+                        hud.setText(formatHud("Performans verileri bekleniyor…"));
+                        controls.bringToFront();
+                        try{
+                            input=new Input(getSystemService(InputManager.class),stream,controls);
+                            input.setVideoSize(streamW,streamH);
+                        }catch(LinkageError e){stopGame("Rust giriş modülü yüklenemedi.");}
+                    });
+                }
+            });
+            video.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
+            video.setFocusable(true);
+            video.setOnCapturedPointerListener((v,ev)->input!=null && modal==null && input.capturedPointer(ev));
+            // Let WebRTC measure the actual fitted video instead of cropping a MATCH_PARENT surface.
+            root.addView(video,0,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+            hud=text("WebRTC bağlantısı kuruluyor…",tv?13:10,INK);
+            hud.setBackground(box(0xe60b1018,BORDER,10));
+            hud.setPadding(dp(10),dp(7),dp(10),dp(7));
+            hud.setLineSpacing(dp(2),1f);
+            FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);
+            hp.setMargins(0,dp(tv?16:6),dp(tv?20:8),0);root.addView(hud,hp);
+            hud.setVisibility(View.GONE);
+            overlay=prefs.getBoolean("overlay",true);
+            int codecIdx=pref("codec",0);
+            if(codecIdx<0 || codecIdx>=CODECS.length)codecIdx=0;
+            int audioIdx=pref("audio",1);
+            if(audioIdx<0 || audioIdx>=AUDIO_PCT.length)audioIdx=1;
+            boolean softwareDecoder=pref("decoder",0)==1;
+            stream=new Stream(getApplicationContext(),request,WIDTH[res],HEIGHT[res],FPS[pref("fps",1)],pref("rate",20),
+                AUDIO_PCT[audioIdx]/100.0,CODECS[codecIdx],softwareDecoder,video,egl,reason->later(g,()->{
+                    if(!"queue".equals(screen)){stopGame(reason);return;}
+                    if(retry!=null)return;
+                    status.setText(reason);
+                    offerRetry(g,request);
+                }),msg->later(g,()->hud.setText(formatHud(msg))),msg->later(g,()->{
+                    if(retry==null)status.setText(msg);
+                }));
+            ui.postDelayed(()->{
+                if(g==generation && "queue".equals(screen) && retry==null){
+                    status.setText(stream.waitingFor());
+                    offerRetry(g,request);
+                }
+            },75000);
+            float density=getResources().getDisplayMetrics().density;
+            video.setOnTouchListener((v,event)->{
+                if(input==null || modal!=null || isInPictureInPictureMode())return false;
+                if(!event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !stream.visible && !video.hasPointerCapture())
+                    video.requestPointerCapture();
+                return input.motion(event,v.getWidth(),v.getHeight(),density);
+            });
+            video.setOnGenericMotionListener((v,event)->input!=null && modal==null && input.motion(event,v.getWidth(),v.getHeight(),density));
+            stream.open();
+        }catch(Exception | LinkageError ex){stopGame("Yayın başlatılamadı ("+ex.getClass().getSimpleName()+")");}
+    }
+    private CharSequence formatHud(String raw){
+        SpannableStringBuilder sb=new SpannableStringBuilder();
+        sb.append("● ");
+        sb.setSpan(new ForegroundColorSpan(MINT),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int start=sb.length();
+        sb.append(raw);
+        int nl=raw.indexOf('\n');
+        int headerEnd=nl>=0?start+nl:sb.length();
+        sb.setSpan(new ForegroundColorSpan(INK),start,headerEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.setSpan(new StyleSpan(Typeface.BOLD),start,headerEnd,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int fpsIdx=raw.indexOf(" FPS");
+        if(fpsIdx>0){
+            int numStart=Math.max(0,raw.lastIndexOf(' ',fpsIdx-1)+1);
+            sb.setSpan(new ForegroundColorSpan(MINT),start+numStart,start+fpsIdx+4,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        int mbIdx=raw.indexOf(" Mbps");
+        if(mbIdx>0){
+            int numStart=Math.max(0,raw.lastIndexOf(' ',mbIdx-1)+1);
+            sb.setSpan(new ForegroundColorSpan(BLUE),start+numStart,start+mbIdx+5,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if(nl>=0 && headerEnd+1<sb.length()){
+            sb.setSpan(new ForegroundColorSpan(SOFT),headerEnd+1,sb.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return sb;
+    }
+    private Button retry;
+    private void offerRetry(int g,Launch request){
+        retry=primaryButton("Yeniden bağlan",()->reconnect(g,request));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin=dp(8);
+        ViewGroup host=loadingCard!=null?loadingCard:page;
+        host.addView(retry,lp);retry.requestFocus();
+    }
+    private void reconnect(int g,Launch request){
+            if(g!=generation || !"queue".equals(screen))return;
+            int next=++generation;
+            if(stream!=null)stream.close();
+            root.removeView(video);root.removeView(hud);
+            if(retry!=null && retry.getParent() instanceof ViewGroup)((ViewGroup)retry.getParent()).removeView(retry);
+            retry=null;
+            stream=null;
+            request.reconnects++;
+            status.setText("Aynı oturumun yayın adresi yenileniyor…");
+            task=network.submit(()->{
+                try{
+                    request.refreshAddress();
+                    later(next,()->play(next,request));
+                }catch(LoginRequired expired){later(next,this::authError);}
+                catch(Exception e){
+                    later(next,()->{status.setText(error(e));offerRetry(next,request);});
+                }
+            });
+    }
+    private void releaseGame(){
+        closeModal();
+        closeSystemKeyboard();
+        loading=null;
+        loadingCard=null;
+        retry=null;
+        if(video!=null && video.hasPointerCapture())video.releasePointerCapture();
+        if(controls!=null){controls.close();controls=null;}
+        if(launch!=null)launch.cancelled=true;
+        if(input!=null)input.close();
+        if(stream!=null)stream.close();
+        input=null;stream=null;launch=null;task=null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    private void stopGame(String message){
+        releaseGame();
+        library(true);
+        if(!message.isEmpty())new AlertDialog.Builder(this).setTitle("Yayın").setMessage(message).setPositiveButton("Tamam",null).show();
+    }
+    private void toggleOverlay(){overlay=!overlay;hud.setVisibility(overlay?View.VISIBLE:View.GONE);}
+    private void closeModal(){
+        stopRepeat();
+        if(modal!=null && root!=null)root.removeView(modal);
+        modal=null;modalCard=null;
+        uiFocus=null;
+    }
+    private void showModal(String title,String message,String[] labels,Runnable[] actions){
+        closeModal();
+        closeSystemKeyboard();
+        if(video!=null && video.hasPointerCapture())video.releasePointerCapture();
+        FrameLayout overlayBox=new FrameLayout(this);
+        overlayBox.setBackgroundColor(0xa0050912);
+        overlayBox.setOnClickListener(v->closeModal());
+        LinearLayout card=new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(box(0xf5111924,MINT,14,1));
+        card.setPadding(dp(16),dp(14),dp(16),dp(14));
+        card.setOnClickListener(v->{});
+        TextView head=text(title,17,INK);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        head.setPadding(dp(4),dp(2),dp(4),dp(4));
+        card.addView(head);
+        if(message!=null && !message.isEmpty()){
+            TextView msg=text(message,13,SOFT);
+            msg.setPadding(dp(4),0,dp(4),dp(8));
+            card.addView(msg);
+        }
+        Button first=null;
+        for(int i=0;i<labels.length;i++){
+            Runnable act=actions[i];
+            String cap=labels[i];
+            boolean isDanger=cap.contains("Sonlandır") || cap.contains("sonlandır");
+            Button b=isDanger?dangerButton(cap,()->{closeModal();act.run();})
+                :(i==0?primaryButton(cap,()->{closeModal();act.run();}):button(cap,()->{closeModal();act.run();}));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+            lp.topMargin=dp(6);
+            card.addView(b,lp);
+            if(first==null)first=b;
+        }
+        FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(dp(300),-2,Gravity.CENTER);
+        overlayBox.addView(card,cp);
+        modal=overlayBox;
+        modalCard=card;
+        root.addView(overlayBox,-1,-1);
+        overlayBox.bringToFront();
+        setUiFocus(first);
+    }
+    private void streamMenu(){
+        if(!"stream".equals(screen) || modal!=null)return;
+        showModal("Crownsoid",null,
+            new String[]{"Devam et","Panel: "+(overlay?"Kapat":"Aç"),"Oyuna Esc gönder","Yayından ayrıl","Oturumu sonlandır"},
+            new Runnable[]{
+                ()->{},
+                this::toggleOverlay,
+                ()->{if(input!=null)input.keyPair(27);},
+                ()->stopGame(""),
+                ()->{if(launch!=null)confirmEnd(launch.app,launch.sid);}
+            });
+    }
+    private void confirmEnd(long game,String sid){
+        Stream current=stream;
+        int screenId=generation;
+        if(sid.isEmpty())return;
+        showModal("Oturumu sonlandır?",
+            "Oyun kapatılacak. Kaydedilmemiş ilerleme kaybolabilir.",
+            new String[]{"Vazgeç","Sonlandır"},
+            new Runnable[]{
+                ()->{},
+                ()->{
+                    if(screenId!=generation || current!=stream)return;
+                    if(current==null && (activeGame==null || !sid.equals(activeGame.session)))return;
+                    int g=reset("ending");
+                    boolean sent=current!=null && current.terminate();
+                    releaseGame();
+                    page.setGravity(Gravity.CENTER);
+                    LinearLayout endCard=new LinearLayout(this);
+                    endCard.setOrientation(LinearLayout.VERTICAL);
+                    endCard.setGravity(Gravity.CENTER_HORIZONTAL);
+                    endCard.setBackground(cardBox());
+                    endCard.setPadding(dp(24),dp(22),dp(24),dp(22));
+                    ProgressBar spin=new ProgressBar(this);
+                    spin.getIndeterminateDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+                    LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(dp(44),dp(44));
+                    sp.bottomMargin=dp(12);
+                    endCard.addView(spin,sp);
+                    status.setGravity(Gravity.CENTER);status.setTextSize(14);status.setTextColor(INK);
+                    endCard.addView(status);status.setText("Oturum sonlandırılıyor…");
+                    page.addView(endCard,new LinearLayout.LayoutParams(Math.min(dp(340),getResources().getDisplayMetrics().widthPixels-dp(32)),-2));
+                    network.execute(()->{
+                        if(current!=null){
+                            if(sent)try{Thread.sleep(350);}catch(InterruptedException ignored){}
+                            current.hangup();
+                        }
+                        try{
+                            Launch.endSession(cloud::call,game,sid,()->Thread.sleep(1200),sent?null:Stream::terminateRemote);
+                            later(g,()->{
+                                activeGame=null;
+                                library(true);
+                                Toast.makeText(this,"Oturum sonlandırıldı.",Toast.LENGTH_SHORT).show();
+                            });
+                        }catch(LoginRequired expired){later(g,this::authError);}
+                        catch(Exception e){
+                            later(g,()->stopGame("Oturumun sonlandırıldığı doğrulanamadı. "+error(e)));
+                        }
+                    });
+                }
+            });
+    }
+    @Override public void onBackPressed(){
+        if("ending".equals(screen))return;
+        if(modal!=null)closeModal();
+        else if(signIn!=null)closeSignIn();
+        else if("stream".equals(screen))streamMenu();
+        else if("queue".equals(screen))stopGame("");
+        else if("detail".equals(screen) || "settings".equals(screen))library(true);
+        else super.onBackPressed();
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent e){
+        if(e.getActionMasked()==MotionEvent.ACTION_DOWN && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)){
+            if(modal==null && !"stream".equals(screen) && uiFocus!=null){stopRepeat();setUiFocus(null);}
+        }else if(controls!=null && e.getActionMasked()==MotionEvent.ACTION_DOWN && e.isFromSource(InputDevice.SOURCE_MOUSE)){
+            controls.show(false);
+        }
+        return super.dispatchTouchEvent(e);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent e){
+        int k=e.getKeyCode();
+        if(modal!=null){
+            if(k==KeyEvent.KEYCODE_DPAD_UP || k==KeyEvent.KEYCODE_DPAD_DOWN ||
+               k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_RIGHT){
+                if(e.getAction()==KeyEvent.ACTION_DOWN)navigateUi(k);
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_A || k==KeyEvent.KEYCODE_DPAD_CENTER || k==KeyEvent.KEYCODE_ENTER){
+                if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0)activateUi();
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_B || k==KeyEvent.KEYCODE_ESCAPE || k==KeyEvent.KEYCODE_BACK){
+                if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0)closeModal();
+                return true;
+            }
+            return true;
+        }
+        if(controls!=null && e.getAction()==KeyEvent.ACTION_DOWN && e.getDevice()!=null &&
+            !e.getDevice().isVirtual() && !controls.keyboardVisible() &&
+            (e.getDevice().getKeyboardType()==InputDevice.KEYBOARD_TYPE_ALPHABETIC
+            || e.isFromSource(InputDevice.SOURCE_GAMEPAD)))controls.show(false);
+        if(k==KeyEvent.KEYCODE_BACK){
+            if("stream".equals(screen) && e.isFromSource(InputDevice.SOURCE_MOUSE))return true;
+            if(e.getAction()==KeyEvent.ACTION_UP && !e.isCanceled())onBackPressed();
+            return true;
+        }
+        if("stream".equals(screen)){
+            if(k==KeyEvent.KEYCODE_BUTTON_SELECT)selectDown=e.getAction()==KeyEvent.ACTION_DOWN;
+            if(k==KeyEvent.KEYCODE_BUTTON_START)startDown=e.getAction()==KeyEvent.ACTION_DOWN;
+            if(selectDown && startDown){
+                selectDown=false;startDown=false;
+                streamMenu();
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_MENU || k==KeyEvent.KEYCODE_F10 || k==KeyEvent.KEYCODE_BUTTON_MODE){
+                if(e.getAction()==KeyEvent.ACTION_UP)streamMenu();return true;
+            }
+            if(k==KeyEvent.KEYCODE_F3){
+                if(e.getAction()==KeyEvent.ACTION_UP)toggleOverlay();return true;
+            }
+            if(input!=null && input.key(e))return true;
+            if(k==KeyEvent.KEYCODE_BUTTON_B){if(e.getAction()==KeyEvent.ACTION_UP)streamMenu();return true;}
+        }else if(!"ending".equals(screen) && signIn==null){
+            if(k==KeyEvent.KEYCODE_DPAD_UP || k==KeyEvent.KEYCODE_DPAD_DOWN ||
+               k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_RIGHT){
+                if(uiFocus instanceof EditText && uiFocus.hasFocus() &&
+                   (k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_RIGHT)){
+                    return super.dispatchKeyEvent(e);
+                }
+                if(e.getAction()==KeyEvent.ACTION_DOWN)navigateUi(k);
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_A ||
+               ((k==KeyEvent.KEYCODE_DPAD_CENTER || k==KeyEvent.KEYCODE_ENTER) && uiFocus!=null && !(uiFocus instanceof EditText))){
+                if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0)activateUi();
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_B || k==KeyEvent.KEYCODE_ESCAPE){
+                if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0)onBackPressed();
+                return true;
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_L1 && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                if("library".equals(screen) && tab>0){remember();tab--;library(true);return true;}
+                if("settings".equals(screen)){library(false);return true;}
+            }
+            if(k==KeyEvent.KEYCODE_BUTTON_R1 && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                if("library".equals(screen)){
+                    remember();
+                    if(tab<2){tab++;library(true);}else settings();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e){
+        boolean padMotion=e.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
+            e.isFromSource(InputDevice.SOURCE_GAMEPAD) || e.isFromSource(InputDevice.SOURCE_DPAD);
+        if(modal!=null){
+            if(padMotion){
+                int dir=heldDirection(heldDir,e.getAxisValue(MotionEvent.AXIS_X),e.getAxisValue(MotionEvent.AXIS_Y),
+                    e.getAxisValue(MotionEvent.AXIS_HAT_X),e.getAxisValue(MotionEvent.AXIS_HAT_Y));
+                if(dir==0)stopRepeat();
+                else if(dir!=heldDir){stopRepeat();heldDir=dir;navigateUi(dir);ui.postDelayed(repeatMove,320);}
+                return true;
+            }
+            return true;
+        }
+        if(controls!=null && !controls.keyboardVisible() && (e.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            (e.isFromSource(InputDevice.SOURCE_JOYSTICK) && (Math.abs(e.getX())>.2 || Math.abs(e.getY())>.2))))
+            controls.show(false);
+        if(padMotion){
+            if(input!=null)return input.motion(e,video.getWidth(),video.getHeight(),getResources().getDisplayMetrics().density);
+            if(!"ending".equals(screen) && signIn==null){
+                int dir=heldDirection(heldDir,e.getAxisValue(MotionEvent.AXIS_X),e.getAxisValue(MotionEvent.AXIS_Y),
+                    e.getAxisValue(MotionEvent.AXIS_HAT_X),e.getAxisValue(MotionEvent.AXIS_HAT_Y));
+                if(dir==0)stopRepeat();
+                else if(dir!=heldDir){stopRepeat();heldDir=dir;navigateUi(dir);ui.postDelayed(repeatMove,320);}
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(e);
+    }
+    @Override protected void onStart(){
+        super.onStart();
+        boolean returning=isStopped;
+        isStopped=false;
+        if(returning && "library".equals(screen))refreshActive(generation);
+    }
+    @Override protected void onStop(){
+        isStopped=true;
+        stopRepeat();
+        selectDown=false;startDown=false;
+        if(launch!=null)stopGame("");
+        super.onStop();
+    }
+    @Override protected void onDestroy(){
+        covers.close();
+        generation++;
+        stopRepeat();
+        if(launch!=null)releaseGame();
+        else if(task!=null)task.cancel(true);
+        ui.removeCallbacksAndMessages(null);
+        network.shutdown();
+        closeSignIn();
+        super.onDestroy();
+    }
+}

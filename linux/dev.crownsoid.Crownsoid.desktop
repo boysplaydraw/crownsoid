@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Crownsoid
+Comment=Browse your Boosteroid library
+Comment[tr]=Boosteroid oyun kütüphaneni görüntüle
+Exec=crownsoid
+Icon=dev.crownsoid.Crownsoid
+Terminal=false
+Categories=Game;
+StartupNotify=false

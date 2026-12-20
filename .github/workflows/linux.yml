@@ -1,0 +1,65 @@
+name: Linux packages
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64, label: x64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, label: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools and display libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential binutils cmake git curl libsecret-tools patchelf pkg-config rpm desktop-file-utils squashfs-tools file xvfb xauth libgl1-mesa-dri libasound2-dev libx11-dev libxrandr-dev libxi-dev libgl-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols
+          rustup default stable
+      - run: python3 -m unittest discover -s linux
+      - name: Build and check the native packages
+        run: python3 linux/package.py native --arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crownsoid-${{ matrix.label }}
+          path: target/linux/Crownsoid-${{ matrix.label }}.*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: input-${{ matrix.label }}
+          path: target/linux/input-${{ matrix.label }}/
+          retention-days: 1
+          if-no-files-found: error
+  flatpak:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-26.04, arch: x86_64, label: x64 }
+          - { runner: ubuntu-26.04-arm, arch: aarch64, label: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: input-${{ matrix.label }}
+          path: target/linux/input-${{ matrix.label }}
+      - name: Install Flatpak and Freedesktop runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak binutils dbus-x11 xvfb xauth
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.freedesktop.Sdk//25.08 org.freedesktop.Platform//25.08
+      - name: Build bundle and test installed application
+        run: |
+          dbus-run-session -- python3 linux/package.py flatpak --arch ${{ matrix.arch }}
+          flatpak install --user --noninteractive --bundle target/linux/Crownsoid-${{ matrix.label }}.flatpak
+          timeout 120s dbus-run-session -- xvfb-run -a flatpak run --env=LIBGL_ALWAYS_SOFTWARE=1 --command=sh dev.crownsoid.Crownsoid -ec 'cd /tmp && /app/bin/crownsoid --snapshot 4 && test -s preview.png'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crownsoid-Flatpak-${{ matrix.label }}
+          path: target/linux/Crownsoid-${{ matrix.label }}.flatpak
+          if-no-files-found: error
