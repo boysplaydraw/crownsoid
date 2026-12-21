@@ -178,27 +178,49 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
             out.add(PeerConnection.IceServer.builder(url).setUsername(user).setPassword(password).createIceServer());
         }
     }
+    private static boolean hasTurnServer(List<PeerConnection.IceServer> servers){
+        for(PeerConnection.IceServer server:servers)
+            for(String url:server.urls){
+                String lower=url.toLowerCase(Locale.ROOT);
+                if(lower.startsWith("turn:") || lower.startsWith("turns:"))return true;
+            }
+        return false;
+    }
+    private static boolean containsServerUrl(List<PeerConnection.IceServer> servers,String target){
+        for(PeerConnection.IceServer server:servers)
+            for(String url:server.urls)if(url.equalsIgnoreCase(target))return true;
+        return false;
+    }
+    private static void mergeServers(List<PeerConnection.IceServer> target,List<PeerConnection.IceServer> extra){
+        for(PeerConnection.IceServer server:extra){
+            boolean anyNew=false;
+            for(String url:server.urls)if(!containsServerUrl(target,url)){anyNew=true;break;}
+            if(anyNew)target.add(server);
+        }
+    }
     private List<PeerConnection.IceServer> servers(Object params) throws InterruptedException {
         List<PeerConnection.IceServer> out=new ArrayList<>();
         parseServers(params,out,5);
-        for(int i=0;i<2 && out.isEmpty() && !closed;i++){
+        for(int i=0;i<2 && !hasTurnServer(out) && !closed;i++){
             if(i>0)Thread.sleep(450);
             try{
-                parseServers(api("getIceServers",null),out,5);
+                List<PeerConnection.IceServer> fetched=new ArrayList<>();
+                parseServers(api("getIceServers",null),fetched,5);
+                mergeServers(out,fetched);
                 serverIssue="";
             }catch(InterruptedException cancel){throw cancel;}
             catch(Exception e){serverIssue=error(e);}
         }
-        for(PeerConnection.IceServer server:out)
-            for(String url:server.urls)if(url.startsWith("turn"))relayAvailable=true;
+        relayAvailable=hasTurnServer(out);
         serverCount=out.size();
         addFallbackServers(out);
         return out;
     }
     static void addFallbackServers(List<PeerConnection.IceServer> servers){
-        if(!servers.isEmpty())return;
-        servers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
-        servers.add(PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer());
+        for(String stun:new String[]{"stun:stun.l.google.com:19302","stun:stun2.l.google.com:19302"}){
+            if(!containsServerUrl(servers,stun))
+                servers.add(PeerConnection.IceServer.builder(stun).createIceServer());
+        }
     }
     private static final class Sdp implements SdpObserver {
         private final CompletableFuture<SessionDescription> result=new CompletableFuture<>();
@@ -240,7 +262,7 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
         if(closed || track==null)return;
         if(track instanceof AudioTrack){
             track.setEnabled(true);
-            ((AudioTrack)track).setVolume(audioGain);
+            if(Math.abs(audioGain-1.0)>0.001)((AudioTrack)track).setVolume(audioGain);
             return;
         }
         if(!(track instanceof VideoTrack))return;

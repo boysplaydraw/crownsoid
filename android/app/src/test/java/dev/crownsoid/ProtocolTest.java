@@ -6,7 +6,7 @@ import static dev.crownsoid.Cloud.*;
 import static org.junit.Assert.*;
 
 public class ProtocolTest {
-    @Test public void fallbackOnlyWhenNoIceServers(){
+    @Test public void fallbackAlwaysAppendsGoogleStunWithoutDuplicates(){
         java.util.List<org.webrtc.PeerConnection.IceServer> servers=new java.util.ArrayList<>();
         Stream.addFallbackServers(servers);
         assertEquals(2,servers.size());
@@ -16,7 +16,10 @@ public class ProtocolTest {
         servers.clear();
         servers.add(org.webrtc.PeerConnection.IceServer.builder("stun:example.org:19302").createIceServer());
         Stream.addFallbackServers(servers);
-        assertEquals(1,servers.size());
+        assertEquals(3,servers.size());
+        assertEquals("stun:example.org:19302",servers.get(0).urls.get(0));
+        assertEquals("stun:stun.l.google.com:19302",servers.get(1).urls.get(0));
+        assertEquals("stun:stun2.l.google.com:19302",servers.get(2).urls.get(0));
     }
     @Test public void controllerScrollKeepsCardVisible(){
         assertEquals(80,MainActivity.rowOffset(80,72,240));
@@ -329,6 +332,17 @@ public class ProtocolTest {
         assertEquals("turn:example.org:3478",out.get(1).urls.get(0));
         assertEquals("turns:example.org:443?transport=tcp",out.get(2).urls.get(0));
     }
+    @Test public void addFallbackServersKeepsTurnAndAddsGoogleStun(){
+        java.util.List<org.webrtc.PeerConnection.IceServer> out=new java.util.ArrayList<>();
+        out.add(org.webrtc.PeerConnection.IceServer.builder("turn:relay.boosteroid.com:3478")
+            .setUsername("u").setPassword("p").createIceServer());
+        out.add(org.webrtc.PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+        Stream.addFallbackServers(out);
+        assertEquals(3,out.size());
+        assertEquals("turn:relay.boosteroid.com:3478",out.get(0).urls.get(0));
+        assertEquals("stun:stun.l.google.com:19302",out.get(1).urls.get(0));
+        assertEquals("stun:stun2.l.google.com:19302",out.get(2).urls.get(0));
+    }
     @Test public void stickDirectionPrefersHatAndAppliesDeadzone(){
         assertEquals(0,MainActivity.stickDirection(0f,0f,0f,0f));
         assertEquals(0,MainActivity.stickDirection(0.4f,-0.5f,0f,0f));
@@ -431,5 +445,77 @@ public class ProtocolTest {
         assertTrue(url.contains("title=Android%3A%20Hata%20bildirimi"));
         assertTrue(url.contains("body=Sat%C4%B1r%201%0ASat%C4%B1r%202%20%26%20test"));
         assertFalse(url.contains(" "));
+    }
+    @Test public void updaterParsesAndComparesVersions(){
+        assertArrayEquals(new int[]{0,1,13,10},Updater.parseVersion("v0.1.13-android.10"));
+        assertArrayEquals(new int[]{0,1,14,0},Updater.parseVersion("0.1.14"));
+        assertNull(Updater.parseVersion("v0.1.14-beta.1"));
+        assertTrue(Updater.isNewer("0.1.13-android.10","v0.1.13-android.11"));
+        assertTrue(Updater.isNewer("0.1.13-android.10","v0.1.14"));
+        assertFalse(Updater.isNewer("0.1.13-android.10","v0.1.13-android.10"));
+        assertFalse(Updater.isNewer("0.1.13-android.10","v0.1.13"));
+    }
+    @Test public void updaterValidatesUrlsAndSelectsApkRelease(){
+        assertTrue(Updater.isAllowedDownloadUrl("https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Android.apk"));
+        assertTrue(Updater.isAllowedDownloadUrl("https://objects.githubusercontent.com/abc/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("http://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("https://evil.example/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("https://github.com@evil.example/Android.apk"));
+
+        JSONArray releases=new JSONArray()
+            .put(obj("tag_name","v0.1.15","draft",true,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.15",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",100L,
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.15/Android.apk"))))
+            .put(obj("tag_name","v0.1.14","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.14",
+                "assets",new JSONArray().put(obj("name","Crownsoid-Setup.exe","size",100L,
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Crownsoid-Setup.exe"))))
+            .put(obj("tag_name","v0.1.13-android.11","name","Android 11","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.13-android.11",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",52570115L,
+                    "digest","sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.13-android.11/Android.apk"))));
+        Updater.ReleaseInfo picked=Updater.selectRelease(releases,"0.1.13-android.10");
+        assertNotNull(picked);
+        assertEquals("v0.1.13-android.11",picked.tag);
+        assertEquals("Android.apk",picked.assetName);
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",picked.sha256);
+        assertNull(Updater.selectRelease(releases,"0.1.13-android.11"));
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            Updater.sha256Hex("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+    @Test public void sortFilterGamesWorks(){
+        java.util.List<org.json.JSONObject> src=java.util.Arrays.asList(
+            obj("name","Zelda","store","Epic"),
+            obj("name","Apex","platform",obj("name","Steam")),
+            obj("name","Işık","store","steam"));
+        assertEquals(java.util.Arrays.asList("Epic","Steam"),MainActivity.collectStores(src));
+        assertEquals("Zelda",MainActivity.filterAndSortGames(src,"","",0).get(0).optString("name"));
+        assertEquals("Apex",MainActivity.filterAndSortGames(src,"","",1).get(0).optString("name"));
+        assertEquals("Zelda",MainActivity.filterAndSortGames(src,"","",2).get(0).optString("name"));
+        assertEquals(2,MainActivity.filterAndSortGames(src,"","Steam",1).size());
+        assertEquals(1,MainActivity.filterAndSortGames(src,"isik","steam",0).size());
+        assertEquals(0,MainActivity.filterAndSortGames(src,"isik","epic",0).size());
+    }
+    @Test public void speedTestValidatesAndParsesGateways(){
+        assertTrue(SpeedTest.isBoosteroidHost("cloud.boosteroid.com"));
+        assertTrue(SpeedTest.isBoosteroidHost("eu-west-1.boosteroid.com"));
+        assertFalse(SpeedTest.isBoosteroidHost("boosteroid.com"));
+        assertFalse(SpeedTest.isBoosteroidHost("boosteroid.com.evil.com"));
+        assertFalse(SpeedTest.isBoosteroidHost("127.0.0.1"));
+        org.json.JSONObject raw=obj("data",obj("gateways",new JSONArray()
+            .put(obj("name","Frankfurt","url","wss://fra-1.boosteroid.com:443/ws"))
+            .put(obj("city","Paris","host","par-2.boosteroid.com"))
+            .put(obj("name","Evil","host","boosteroid.com.evil.org"))));
+        java.util.List<SpeedTest.Gateway> list=SpeedTest.parseGateways(raw);
+        assertEquals(2,list.size());
+        assertEquals("Frankfurt",list.get(0).label);
+        assertEquals("fra-1.boosteroid.com",list.get(0).host);
+        assertEquals("Paris",list.get(1).label);
+        assertEquals("Mükemmel",SpeedTest.qualityForMs(20)[0]);
+        assertEquals("İyi",SpeedTest.qualityForMs(45)[0]);
+        assertEquals("Orta",SpeedTest.qualityForMs(85)[0]);
+        assertEquals("Yüksek gecikme",SpeedTest.qualityForMs(150)[0]);
     }
 }

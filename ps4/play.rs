@@ -3,11 +3,13 @@ use crate::{
     cloud::*,
     rtc::{
         self, build_offer, build_rtcp_pli, build_rtcp_rr, build_stun_request, build_stun_response,
+        build_turn_allocate, build_turn_create_permission, build_turn_refresh, build_turn_send_ind,
         dtls_export_srtp, dtls_free, dtls_new, dtls_start, dtls_step, make_host_candidate,
-        make_srflx_candidate, opus_dec_close, opus_dec_frame, opus_dec_open, parse_answer,
-        parse_ice_servers, parse_stun, random_token, random_u32, random_u64,
-        rtp_payload, tls_open, H264Depacketizer, IceCandidate, SrtpContext, WsClient,
-        STUN_BINDING_OK, STUN_BINDING_REQ,
+        make_relay_candidate, make_srflx_candidate, opus_dec_close, opus_dec_frame, opus_dec_open,
+        parse_answer, parse_ice_servers, parse_stun, parse_turn_data_ind, parse_turn_reply,
+        parse_turn_servers, random_token, random_u32, random_u64, rtp_payload, tls_open,
+        turn_long_term_key, H264Depacketizer, IceCandidate, SrtpContext, TurnServer, WsClient,
+        STUN_BINDING_OK, STUN_BINDING_REQ, TURN_ALLOCATE_ERR, TURN_ALLOCATE_OK,
     },
 };
 use alloc::boxed::Box;
@@ -406,13 +408,151 @@ fn gather_local_candidates(udp_fd: i32, local_ip_be: u32, local_port: u16, stun_
     cands
 }
 
-fn send_dtls_outputs(udp_fd: i32, ip: u32, port: u16, out_buf: &[u8], out_lens: &[i32], out_count: i32) {
+struct TurnAlloc {
+    server_ip: u32,
+    server_port: u16,
+    relayed_ip: u32,
+    relayed_port: u16,
+    user: String,
+    realm: String,
+    nonce: String,
+    key: [u8; 16],
+    last_refresh: u32,
+}
+
+fn allocate_turn(udp_fd: i32, servers: &[TurnServer]) -> Option<TurnAlloc> {
+    let mut buf = vec![0u8; 2048];
+    for server in servers.iter().take(2) {
+        if unsafe { play_stopping() } != 0 {
+            return None;
+        }
+        let Ok(server_ip) = resolve_host(&server.host) else {
+            continue;
+        };
+        let mut tx1 = [0u8; 12];
+        unsafe { let _ = rtc::entropy_bytes(tx1.as_mut_ptr(), 12); }
+        let req1 = build_turn_allocate(tx1, None);
+        unsafe { net_udp_sendto(udp_fd, server_ip, server.port, req1.as_ptr(), req1.len() as i32); }
+
+        let start = now();
+        let mut challenge: Option<(String, String)> = None;
+        let mut retried = false;
+        while elapsed(start) < 600 {
+            if unsafe { play_stopping() } != 0 { return None; }
+            if !retried && elapsed(start) >= 280 {
+                retried = true;
+                unsafe { net_udp_sendto(udp_fd, server_ip, server.port, req1.as_ptr(), req1.len() as i32); }
+            }
+            let mut sip = 0u32;
+            let mut sport = 0u16;
+            let n = unsafe { net_udp_recvfrom_nb(udp_fd, buf.as_mut_ptr(), buf.len() as i32, &mut sip, &mut sport) };
+            if n > 0 {
+                if sip == server_ip && sport == server.port {
+                    if let Some(rep) = parse_turn_reply(&buf[..n as usize]) {
+                        if rep.tx_id == tx1 && rep.msg_type == TURN_ALLOCATE_ERR && rep.error_code == 401 {
+                            if let (Some(realm), Some(nonce)) = (rep.realm, rep.nonce) {
+                                challenge = Some((realm, nonce));
+                                break;
+                            }
+                        } else if rep.tx_id == tx1 && rep.msg_type == TURN_ALLOCATE_OK {
+                            if let (Some(rip), Some(rport)) = (rep.relayed_ip_be, rep.relayed_port) {
+                                let key = turn_long_term_key(&server.username, "", &server.credential);
+                                return Some(TurnAlloc {
+                                    server_ip,
+                                    server_port: server.port,
+                                    relayed_ip: rip,
+                                    relayed_port: rport,
+                                    user: server.username.clone(),
+                                    realm: String::new(),
+                                    nonce: String::new(),
+                                    key,
+                                    last_refresh: now(),
+                                });
+                            }
+                        }
+                    }
+                }
+            } else {
+                unsafe { pause_ms(10); }
+            }
+        }
+        let Some((realm, nonce)) = challenge else {
+            continue;
+        };
+        let key = turn_long_term_key(&server.username, &realm, &server.credential);
+        let mut tx2 = [0u8; 12];
+        unsafe { let _ = rtc::entropy_bytes(tx2.as_mut_ptr(), 12); }
+        let req2 = build_turn_allocate(tx2, Some((&server.username, &realm, &nonce, &key)));
+        unsafe { net_udp_sendto(udp_fd, server_ip, server.port, req2.as_ptr(), req2.len() as i32); }
+
+        let start2 = now();
+        let mut retried2 = false;
+        while elapsed(start2) < 600 {
+            if unsafe { play_stopping() } != 0 { return None; }
+            if !retried2 && elapsed(start2) >= 280 {
+                retried2 = true;
+                unsafe { net_udp_sendto(udp_fd, server_ip, server.port, req2.as_ptr(), req2.len() as i32); }
+            }
+            let mut sip = 0u32;
+            let mut sport = 0u16;
+            let n = unsafe { net_udp_recvfrom_nb(udp_fd, buf.as_mut_ptr(), buf.len() as i32, &mut sip, &mut sport) };
+            if n > 0 {
+                if sip == server_ip && sport == server.port {
+                    if let Some(rep) = parse_turn_reply(&buf[..n as usize]) {
+                        if rep.tx_id == tx2 && rep.msg_type == TURN_ALLOCATE_OK {
+                            if let (Some(rip), Some(rport)) = (rep.relayed_ip_be, rep.relayed_port) {
+                                return Some(TurnAlloc {
+                                    server_ip,
+                                    server_port: server.port,
+                                    relayed_ip: rip,
+                                    relayed_port: rport,
+                                    user: server.username.clone(),
+                                    realm,
+                                    nonce,
+                                    key,
+                                    last_refresh: now(),
+                                });
+                            }
+                        }
+                    }
+                }
+            } else {
+                unsafe { pause_ms(10); }
+            }
+        }
+    }
+    None
+}
+
+fn send_peer_pkt(udp_fd: i32, peer_ip: u32, peer_port: u16, turn: Option<&TurnAlloc>, via_turn: bool, data: &[u8]) {
+    if via_turn {
+        if let Some(ta) = turn {
+            let ind = build_turn_send_ind(peer_ip, peer_port, data);
+            unsafe { net_udp_sendto(udp_fd, ta.server_ip, ta.server_port, ind.as_ptr(), ind.len() as i32); }
+            return;
+        }
+    }
+    unsafe { net_udp_sendto(udp_fd, peer_ip, peer_port, data.as_ptr(), data.len() as i32); }
+}
+
+fn unwrap_udp_pkt<'a>(pkt: &'a [u8], sip: u32, sport: u16, turn: Option<&TurnAlloc>) -> (u32, u16, &'a [u8], bool) {
+    if let Some(ta) = turn {
+        if sip == ta.server_ip && sport == ta.server_port {
+            if let Some((ip, port, data)) = parse_turn_data_ind(pkt) {
+                return (ip, port, data, true);
+            }
+        }
+    }
+    (sip, sport, pkt, false)
+}
+
+fn send_dtls_outputs(udp_fd: i32, ip: u32, port: u16, turn: Option<&TurnAlloc>, via_turn: bool, out_buf: &[u8], out_lens: &[i32], out_count: i32) {
     let mut off = 0usize;
     let count = (out_count.max(0) as usize).min(out_lens.len());
     for i in 0..count {
         let n = out_lens[i].max(0) as usize;
         if off + n <= out_buf.len() && n > 0 {
-            unsafe { net_udp_sendto(udp_fd, ip, port, out_buf[off..].as_ptr(), n as i32); }
+            send_peer_pkt(udp_fd, ip, port, turn, via_turn, &out_buf[off..off + n]);
             off += n;
         }
     }
@@ -490,7 +630,9 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
 
     let ice_json = gw_call(&t.host, "getIceServers", &peer_id, &t.id, None).unwrap_or(Value::Null);
     let params = gw_call(&t.host, "getParams", &peer_id, &t.id, None).unwrap_or(Value::Null);
-    let stun_servers = parse_ice_servers(&Value::Array(vec![params,ice_json]));
+    let combined_ice = Value::Array(vec![params, ice_json]);
+    let stun_servers = parse_ice_servers(&combined_ice);
+    let turn_servers = parse_turn_servers(&combined_ice);
     check()?;
 
     let mut local_ip_be = 0u32;
@@ -500,7 +642,13 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
         return Err("PS4 UDP medya soketi açılamadı.".into());
     }
     let udp = UdpFd(udp_raw);
-    let local_cands = gather_local_candidates(udp.0, local_ip_be, local_port, &stun_servers);
+    let mut local_cands = gather_local_candidates(udp.0, local_ip_be, local_port, &stun_servers);
+    let mut turn_alloc = allocate_turn(udp.0, &turn_servers);
+    if let Some(ref ta) = turn_alloc {
+        if !local_cands.iter().any(|c| c.ip_be == ta.relayed_ip && c.port == ta.relayed_port) {
+            local_cands.push(make_relay_candidate(ta.relayed_ip, ta.relayed_port, local_ip_be, local_port));
+        }
+    }
     check()?;
 
     let mut fp_buf = [0i8; 128];
@@ -532,14 +680,15 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
         check()?;
     }
 
-    // ICE connectivity checks.
-    note("Yayın sunucusuyla doğrudan bağlantı kuruluyor…");
+    // ICE connectivity checks (direct STUN/host + TURN relay active together).
+    note("Yayın sunucusuyla bağlantı kuruluyor…");
     let mut remote_cands = remote.candidates.clone();
+    let mut turn_permitted: Vec<u32> = Vec::new();
     let stun_user = format!("{}:{local_ufrag}", remote.ice_ufrag);
     let inbound_user=format!("{local_ufrag}:{}",remote.ice_ufrag);
     let mut checks=alloc::collections::VecDeque::new();
     let tie = random_u64();
-    let mut peer_addr: Option<(u32, u16)> = None;
+    let mut peer_addr: Option<(u32, u16, bool)> = None;
     let ice_start = now();
     let mut last_ice_poll = if remote_cands.is_empty(){ice_start.wrapping_sub(500)}else{ice_start};
     let mut last_stun_tx = ice_start.wrapping_sub(200);
@@ -548,14 +697,28 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
     while peer_addr.is_none() {
         check()?;
         if elapsed(ice_start) > 20_000 {
-            return Err(format!("[5/5] ICE zaman aşımı. Yerel: {} • STUN: {} • Uzak: {}",
-                local_cands.len(),local_cands.iter().filter(|c|c.typ=="srflx").count(),remote_cands.len()));
+            return Err(format!("[5/5] ICE zaman aşımı. Yerel: {} • STUN: {} • TURN: {} • Uzak: {}",
+                local_cands.len(),
+                local_cands.iter().filter(|c|c.typ=="srflx").count(),
+                if turn_alloc.is_some() { 1 } else { 0 },
+                remote_cands.len()));
         }
         if elapsed(last_ice_poll) >= 450 {
             if let Ok(v) = gw_call(&t.host, "getIceCandidate", &peer_id, &t.id, None) {
                 rtc::add_remote_candidates(&v, &mut remote_cands, 6);
             }
             last_ice_poll = now();
+        }
+        if let Some(ref ta) = turn_alloc {
+            for c in &remote_cands {
+                if !turn_permitted.contains(&c.ip_be) {
+                    let mut ptx = [0u8; 12];
+                    unsafe { let _ = rtc::entropy_bytes(ptx.as_mut_ptr(), 12); }
+                    let perm = build_turn_create_permission(ptx, c.ip_be, c.port, &ta.user, &ta.realm, &ta.nonce, &ta.key);
+                    unsafe { net_udp_sendto(udp.0, ta.server_ip, ta.server_port, perm.as_ptr(), perm.len() as i32); }
+                    turn_permitted.push(c.ip_be);
+                }
+            }
         }
         if elapsed(last_stun_tx) >= 160 && !remote_cands.is_empty() {
             let mut tx = [0u8; 12];
@@ -565,6 +728,9 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             checks.push_back(tx);
             for c in &remote_cands {
                 unsafe { net_udp_sendto(udp.0, c.ip_be, c.port, req.as_ptr(), req.len() as i32); }
+                if turn_alloc.is_some() {
+                    send_peer_pkt(udp.0, c.ip_be, c.port, turn_alloc.as_ref(), true, &req);
+                }
             }
             last_stun_tx = now();
         }
@@ -573,15 +739,16 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             let mut sport = 0u16;
             let n = unsafe { net_udp_recvfrom_nb(udp.0, pkt.as_mut_ptr(), pkt.len() as i32, &mut sip, &mut sport) };
             if n <= 0 { break; }
-            if pkt[0] <= 3 {
-                if let Some(st) = rtc::ice_packet(&pkt[..n as usize],&local_pwd,&remote.ice_pwd,&inbound_user) {
+            let (eff_ip, eff_port, inner, via_turn) = unwrap_udp_pkt(&pkt[..n as usize], sip, sport, turn_alloc.as_ref());
+            if !inner.is_empty() && inner[0] <= 3 {
+                if let Some(st) = rtc::ice_packet(inner,&local_pwd,&remote.ice_pwd,&inbound_user) {
                     if st.msg_type == STUN_BINDING_REQ {
-                        let resp = build_stun_response(st.tx_id, sip, sport, &local_pwd);
-                        unsafe { net_udp_sendto(udp.0, sip, sport, resp.as_ptr(), resp.len() as i32); }
-                        peer_addr.get_or_insert((sip, sport));
+                        let resp = build_stun_response(st.tx_id, eff_ip, eff_port, &local_pwd);
+                        send_peer_pkt(udp.0, eff_ip, eff_port, turn_alloc.as_ref(), via_turn, &resp);
+                        peer_addr.get_or_insert((eff_ip, eff_port, via_turn));
                     } else if st.msg_type == STUN_BINDING_OK && checks.contains(&st.tx_id)
-                        && remote_cands.iter().any(|c|c.ip_be==sip && c.port==sport) {
-                        peer_addr = Some((sip, sport));
+                        && remote_cands.iter().any(|c|c.ip_be==eff_ip && c.port==eff_port) {
+                        peer_addr = Some((eff_ip, eff_port, via_turn));
                         break;
                     }
                 }
@@ -591,7 +758,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             unsafe { pause_ms(5); }
         }
     }
-    let (peer_ip, peer_port) = peer_addr.unwrap();
+    let (peer_ip, peer_port, peer_via_turn) = peer_addr.unwrap();
 
     // DTLS 1.2 + DTLS-SRTP handshake.
     let is_client = !remote.setup_active;
@@ -611,7 +778,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                   out_buf.as_mut_ptr(), out_buf.len() as i32,
                   out_lens.as_mut_ptr(), 24, &mut out_count, remote_fp_c.as_ptr())
     };
-    send_dtls_outputs(udp.0, peer_ip, peer_port, &out_buf, &out_lens, out_count);
+    send_dtls_outputs(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &out_buf, &out_lens, out_count);
     if rc0 == 1 { dtls_done = true; }
     else if rc0 < 0 { return Err(format!("DTLS el sıkışması başarısız (kod {rc0}).")); }
 
@@ -626,21 +793,23 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             let mut sport = 0u16;
             let n = unsafe { net_udp_recvfrom_nb(udp.0, pkt.as_mut_ptr(), pkt.len() as i32, &mut sip, &mut sport) };
             if n <= 0 { break; }
-            if pkt[0] <= 3 {
-                if let Some(st) = rtc::ice_packet(&pkt[..n as usize],&local_pwd,&remote.ice_pwd,&inbound_user) {
+            let (eff_ip, eff_port, inner, via_turn) = unwrap_udp_pkt(&pkt[..n as usize], sip, sport, turn_alloc.as_ref());
+            if inner.is_empty() { continue; }
+            if inner[0] <= 3 {
+                if let Some(st) = rtc::ice_packet(inner,&local_pwd,&remote.ice_pwd,&inbound_user) {
                     if st.msg_type == STUN_BINDING_REQ {
-                        let resp = build_stun_response(st.tx_id, sip, sport, &local_pwd);
-                        unsafe { net_udp_sendto(udp.0, sip, sport, resp.as_ptr(), resp.len() as i32); }
+                        let resp = build_stun_response(st.tx_id, eff_ip, eff_port, &local_pwd);
+                        send_peer_pkt(udp.0, eff_ip, eff_port, turn_alloc.as_ref(), via_turn, &resp);
                     }
                 }
-            } else if (20..=63).contains(&pkt[0]) {
+            } else if (20..=63).contains(&inner[0]) {
                 fed = true;
                 let rc = unsafe {
-                    dtls_step(dtls.0, now(), pkt.as_ptr(), n,
+                    dtls_step(dtls.0, now(), inner.as_ptr(), inner.len() as i32,
                               out_buf.as_mut_ptr(), out_buf.len() as i32,
                               out_lens.as_mut_ptr(), 24, &mut out_count, remote_fp_c.as_ptr())
                 };
-                send_dtls_outputs(udp.0, peer_ip, peer_port, &out_buf, &out_lens, out_count);
+                send_dtls_outputs(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &out_buf, &out_lens, out_count);
                 if rc == 1 { dtls_done = true; break; }
                 if rc == -3 { return Err("WebRTC sertifika parmak izi uyuşmadı.".into()); }
                 if rc < 0 { return Err(format!("DTLS el sıkışması başarısız (kod {rc}).")); }
@@ -652,7 +821,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                           out_buf.as_mut_ptr(), out_buf.len() as i32,
                           out_lens.as_mut_ptr(), 24, &mut out_count, remote_fp_c.as_ptr())
             };
-            send_dtls_outputs(udp.0, peer_ip, peer_port, &out_buf, &out_lens, out_count);
+            send_dtls_outputs(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &out_buf, &out_lens, out_count);
             if rc == 1 { dtls_done = true; }
             else if rc < 0 { return Err(format!("DTLS el sıkışması başarısız (kod {rc}).")); }
             else { unsafe { pause_ms(5); } }
@@ -778,7 +947,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                 }
             }
 
-            // Drain UDP packets (STUN, DTLS, SRTP, SRTCP)
+            // Drain UDP packets (STUN, DTLS, SRTP, SRTCP, TURN Data Ind)
             let mut busy = false;
             let mut need_pli = unsafe { media_need_pli() != 0 };
             for _ in 0..64 {
@@ -787,32 +956,38 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                 let n = unsafe { net_udp_recvfrom_nb(udp.0, pkt.as_mut_ptr(), pkt.len() as i32, &mut sip, &mut sport) };
                 if n <= 0 { break; }
                 busy = true;
-                let n = n as usize;
-                let b0 = pkt[0];
+                let raw_n = n as usize;
+                let (eff_ip, eff_port, off, inner_len, via_turn) = {
+                    let (ip, port, inner, via) = unwrap_udp_pkt(&pkt[..raw_n], sip, sport, turn_alloc.as_ref());
+                    let offset = inner.as_ptr() as usize - pkt.as_ptr() as usize;
+                    (ip, port, offset, inner.len(), via)
+                };
+                if inner_len == 0 { continue; }
+                let b0 = pkt[off];
                 if b0 <= 3 {
-                    if let Some(st) = rtc::ice_packet(&pkt[..n],&local_pwd,&remote.ice_pwd,&inbound_user) {
+                    if let Some(st) = rtc::ice_packet(&pkt[off..off + inner_len],&local_pwd,&remote.ice_pwd,&inbound_user) {
                         if st.msg_type == STUN_BINDING_REQ {
-                            let resp = build_stun_response(st.tx_id, sip, sport, &local_pwd);
-                            unsafe { net_udp_sendto(udp.0, sip, sport, resp.as_ptr(), resp.len() as i32); }
+                            let resp = build_stun_response(st.tx_id, eff_ip, eff_port, &local_pwd);
+                            send_peer_pkt(udp.0, eff_ip, eff_port, turn_alloc.as_ref(), via_turn, &resp);
                         }
                     }
                 } else if (20..=63).contains(&b0) {
                     let rc = unsafe {
-                        dtls_step(dtls.0, cur, pkt.as_ptr(), n as i32,
+                        dtls_step(dtls.0, cur, pkt[off..].as_ptr(), inner_len as i32,
                                   out_buf.as_mut_ptr(), out_buf.len() as i32,
                                   out_lens.as_mut_ptr(), 24, &mut out_count, remote_fp_c.as_ptr())
                     };
-                    send_dtls_outputs(udp.0, peer_ip, peer_port, &out_buf, &out_lens, out_count);
+                    send_dtls_outputs(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &out_buf, &out_lens, out_count);
                     if rc == -10 { return Err(LOST.into()); }
-                } else if (128..=191).contains(&b0) && n >= 12 {
-                    let pt = pkt[1] & 0x7f;
+                } else if (128..=191).contains(&b0) && inner_len >= 12 {
+                    let pt = pkt[off + 1] & 0x7f;
                     if (64..=95).contains(&pt) {
                         continue; // RTCP
                     }
-                    let Some(pt_len) = srtp.unprotect_rtp(&mut pkt[..n]) else {
+                    let Some(pt_len) = srtp.unprotect_rtp(&mut pkt[off..off + inner_len]) else {
                         continue;
                     };
-                    let rtp = &pkt[..pt_len];
+                    let rtp = &pkt[off..off + pt_len];
                     if pt == remote.opus_pt && !opus_ptr.is_null() {
                         if let Some(payload) = rtp_payload(rtp) {
                             let aseq = u16::from_be_bytes([rtp[2], rtp[3]]);
@@ -901,7 +1076,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             if (need_pli || stall) && video_ssrc != 0 && elapsed(last_pli) >= 450 {
                 let mut pli = build_rtcp_pli(local_ssrc, video_ssrc);
                 if srtp.protect_rtcp(&mut pli).is_some() {
-                    unsafe { net_udp_sendto(udp.0, peer_ip, peer_port, pli.as_ptr(), pli.len() as i32); }
+                    send_peer_pkt(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &pli);
                 }
                 last_pli = cur;
             }
@@ -936,16 +1111,28 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             if video_ssrc != 0 && elapsed(last_rr) >= 5000 {
                 let mut rr = build_rtcp_rr(local_ssrc, video_ssrc, high_seq, 0);
                 if srtp.protect_rtcp(&mut rr).is_some() {
-                    unsafe { net_udp_sendto(udp.0, peer_ip, peer_port, rr.as_ptr(), rr.len() as i32); }
+                    send_peer_pkt(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &rr);
                 }
                 last_rr = cur;
+            }
+
+            if peer_via_turn {
+                if let Some(ref mut ta) = turn_alloc {
+                    if elapsed(ta.last_refresh) >= 240_000 {
+                        let mut rtx = [0u8; 12];
+                        unsafe { let _ = rtc::entropy_bytes(rtx.as_mut_ptr(), 12); }
+                        let ref_pkt = build_turn_refresh(rtx, 600, &ta.user, &ta.realm, &ta.nonce, &ta.key);
+                        unsafe { net_udp_sendto(udp.0, ta.server_ip, ta.server_port, ref_pkt.as_ptr(), ref_pkt.len() as i32); }
+                        ta.last_refresh = cur;
+                    }
+                }
             }
 
             if elapsed(last_ka) >= 10_000 {
                 let mut tx = [0u8; 12];
                 unsafe { let _ = rtc::entropy_bytes(tx.as_mut_ptr(), 12); }
                 let req = build_stun_request(tx, Some(&stun_user), Some(&remote.ice_pwd), None, None, false);
-                unsafe { net_udp_sendto(udp.0, peer_ip, peer_port, req.as_ptr(), req.len() as i32); }
+                send_peer_pkt(udp.0, peer_ip, peer_port, turn_alloc.as_ref(), peer_via_turn, &req);
                 last_ka = cur;
             }
 

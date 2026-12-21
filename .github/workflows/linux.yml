@@ -1,7 +1,13 @@
 name: Linux packages
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag (e.g. v0.1.14) to publish Linux packages'
+        required: false
+        type: string
 permissions:
-  contents: read
+  contents: write
 jobs:
   native:
     strategy:
@@ -63,3 +69,41 @@ jobs:
           name: Crownsoid-Flatpak-${{ matrix.label }}
           path: target/linux/Crownsoid-${{ matrix.label }}.flatpak
           if-no-files-found: error
+  release:
+    needs: [native, flatpak]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-x64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-arm64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-Flatpak-x64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-Flatpak-arm64
+          path: release-assets
+      - name: Publish Linux packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la release-assets
+          (cd release-assets && sha256sum Crownsoid-* > SHA256SUMS-linux.txt)
+          cat release-assets/SHA256SUMS-linux.txt
+          if gh release view "$RELEASE_TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber -R "$REPO"
+          else
+            gh release create "$RELEASE_TAG" release-assets/* -R "$REPO" \
+              --target "${{ github.ref_name }}" \
+              --title "Crownsoid $RELEASE_TAG" \
+              --notes "Crownsoid $RELEASE_TAG Linux packages (x64 & arm64: AppImage, deb, rpm, flatpak)."
+          fi

@@ -714,6 +714,387 @@ pub fn parse_ice_servers(v: &Value) -> Vec<(String, u16)> {
     out
 }
 
+/* =========================== RFC 1321 MD5 & RFC 5766 TURN =========================== */
+
+pub const TURN_ALLOCATE_REQ: u16 = 0x0003;
+pub const TURN_ALLOCATE_OK: u16 = 0x0103;
+pub const TURN_ALLOCATE_ERR: u16 = 0x0113;
+pub const TURN_REFRESH_REQ: u16 = 0x0004;
+pub const TURN_CREATE_PERM_REQ: u16 = 0x0008;
+pub const TURN_SEND_IND: u16 = 0x0016;
+pub const TURN_DATA_IND: u16 = 0x0017;
+
+const ATTR_ERROR_CODE: u16 = 0x0009;
+const ATTR_LIFETIME: u16 = 0x000d;
+const ATTR_XOR_PEER_ADDR: u16 = 0x0012;
+const ATTR_DATA: u16 = 0x0013;
+const ATTR_REALM: u16 = 0x0014;
+const ATTR_NONCE: u16 = 0x0015;
+const ATTR_XOR_RELAYED_ADDR: u16 = 0x0016;
+const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnServer {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub credential: String,
+}
+
+pub fn parse_turn_servers(v: &Value) -> Vec<TurnServer> {
+    fn walk(val: &Value, user: &str, pass: &str, out: &mut Vec<TurnServer>, depth: u8) {
+        if depth == 0 || out.len() >= 4 {
+            return;
+        }
+        if let Some(arr) = val.as_array() {
+            for item in arr {
+                walk(item, user, pass, out, depth - 1);
+            }
+            return;
+        }
+        if let Some(s) = val.as_str() {
+            if user.is_empty() || pass.is_empty() {
+                return;
+            }
+            let trimmed = s.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let Some(rest_len) = lower.strip_prefix("turn:").map(str::len) else {
+                return;
+            };
+            let after_scheme = &trimmed[5..5 + rest_len];
+            let (host_part, query) = match after_scheme.split_once('?') {
+                Some((h, q)) => (h, q.to_ascii_lowercase()),
+                None => (after_scheme, String::new()),
+            };
+            if query.contains("transport=tcp") {
+                return;
+            }
+            let host_part = host_part.trim_start_matches('/').trim_end_matches('/');
+            if host_part.is_empty() || host_part.contains('/') || host_part.contains('@') {
+                return;
+            }
+            let (host, port) = match host_part.rsplit_once(':') {
+                Some((h, p)) => (h, p.parse::<u16>().unwrap_or(3478)),
+                None => (host_part, 3478),
+            };
+            if !host.is_empty()
+                && port > 0
+                && !out.iter().any(|t| t.host.eq_ignore_ascii_case(host) && t.port == port)
+            {
+                out.push(TurnServer {
+                    host: host.into(),
+                    port,
+                    username: user.into(),
+                    credential: pass.into(),
+                });
+            }
+            return;
+        }
+        if let Some(obj) = val.as_object() {
+            let u = obj.get("username").or_else(|| obj.get("user")).and_then(Value::as_str).unwrap_or(user);
+            let p = obj.get("credential").or_else(|| obj.get("password")).and_then(Value::as_str).unwrap_or(pass);
+            for k in ["urls", "url", "uri", "iceServers", "ice_servers", "servers", "data", "iceConfig", "rtcConfiguration"] {
+                if let Some(child) = obj.get(k) {
+                    walk(child, u, p, out, depth - 1);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, "", "", &mut out, 8);
+    out
+}
+
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.extend_from_slice(&bit_len.to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0): (u32, u32, u32, u32) = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476);
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for i in 0..16 {
+            m[i] = u32::from_le_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let tmp = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g]);
+            a = d;
+            d = c;
+            c = b;
+            b = b.wrapping_add(tmp.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a);
+        b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c);
+        d0 = d0.wrapping_add(d);
+    }
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a0.to_le_bytes());
+    out[4..8].copy_from_slice(&b0.to_le_bytes());
+    out[8..12].copy_from_slice(&c0.to_le_bytes());
+    out[12..16].copy_from_slice(&d0.to_le_bytes());
+    out
+}
+
+pub fn turn_long_term_key(user: &str, realm: &str, pass: &str) -> [u8; 16] {
+    md5(format!("{user}:{realm}:{pass}").as_bytes())
+}
+
+fn finish_stun_key_integrity_and_fp(pkt: &mut Vec<u8>, key: &[u8]) {
+    let len_with_mi = (pkt.len() - 20 + 24) as u16;
+    pkt[2..4].copy_from_slice(&len_with_mi.to_be_bytes());
+    let mut mac = [0u8; 20];
+    unsafe { crypto_hmac_sha1(key.as_ptr(), key.len(), pkt.as_ptr(), pkt.len(), mac.as_mut_ptr()); }
+    push_attr(pkt, ATTR_MSG_INTEGRITY, &mac);
+    let len_with_fp = (pkt.len() - 20 + 8) as u16;
+    pkt[2..4].copy_from_slice(&len_with_fp.to_be_bytes());
+    let fp = crc32(pkt) ^ 0x5354_554e;
+    push_attr(pkt, ATTR_FINGERPRINT, &fp.to_be_bytes());
+}
+
+fn encode_xor_addr(ip_be: u32, port: u16) -> [u8; 8] {
+    let mut xma = [0u8; 8];
+    xma[1] = 1; // IPv4
+    let xport = port ^ ((STUN_COOKIE >> 16) as u16);
+    xma[2..4].copy_from_slice(&xport.to_be_bytes());
+    let ip_octets = ip_be.to_ne_bytes();
+    let cookie = STUN_COOKIE.to_be_bytes();
+    for i in 0..4 {
+        xma[4 + i] = ip_octets[i] ^ cookie[i];
+    }
+    xma
+}
+
+fn decode_xor_addr(val: &[u8]) -> Option<(u32, u16)> {
+    if val.len() < 8 || val[1] != 1 {
+        return None;
+    }
+    let port = u16::from_be_bytes([val[2], val[3]]) ^ ((STUN_COOKIE >> 16) as u16);
+    let c = STUN_COOKIE.to_be_bytes();
+    let ip = [val[4] ^ c[0], val[5] ^ c[1], val[6] ^ c[2], val[7] ^ c[3]];
+    Some((u32::from_ne_bytes(ip), port))
+}
+
+pub fn make_relay_candidate(ip_be: u32, port: u16, raddr_be: u32, rport: u16) -> IceCandidate {
+    let ip = format_ipv4_be(ip_be);
+    let rip = format_ipv4_be(raddr_be);
+    let line = format!("candidate:3 1 UDP 16777215 {ip} {port} typ relay raddr {rip} rport {rport}");
+    IceCandidate { ip_be, port, typ: "relay".into(), line }
+}
+
+pub fn build_turn_allocate(
+    tx_id: [u8; 12],
+    auth: Option<(&str, &str, &str, &[u8; 16])>,
+) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(192);
+    pkt.extend_from_slice(&TURN_ALLOCATE_REQ.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&STUN_COOKIE.to_be_bytes());
+    pkt.extend_from_slice(&tx_id);
+    push_attr(&mut pkt, ATTR_REQUESTED_TRANSPORT, &[17, 0, 0, 0]);
+    if let Some((user, realm, nonce, key)) = auth {
+        push_attr(&mut pkt, ATTR_USERNAME, user.as_bytes());
+        push_attr(&mut pkt, ATTR_REALM, realm.as_bytes());
+        push_attr(&mut pkt, ATTR_NONCE, nonce.as_bytes());
+        finish_stun_key_integrity_and_fp(&mut pkt, key);
+    } else {
+        let len = (pkt.len() - 20) as u16;
+        pkt[2..4].copy_from_slice(&len.to_be_bytes());
+    }
+    pkt
+}
+
+pub fn build_turn_create_permission(
+    tx_id: [u8; 12],
+    peer_ip_be: u32,
+    peer_port: u16,
+    user: &str,
+    realm: &str,
+    nonce: &str,
+    key: &[u8; 16],
+) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(192);
+    pkt.extend_from_slice(&TURN_CREATE_PERM_REQ.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&STUN_COOKIE.to_be_bytes());
+    pkt.extend_from_slice(&tx_id);
+    let xpeer = encode_xor_addr(peer_ip_be, peer_port);
+    push_attr(&mut pkt, ATTR_XOR_PEER_ADDR, &xpeer);
+    push_attr(&mut pkt, ATTR_USERNAME, user.as_bytes());
+    push_attr(&mut pkt, ATTR_REALM, realm.as_bytes());
+    push_attr(&mut pkt, ATTR_NONCE, nonce.as_bytes());
+    finish_stun_key_integrity_and_fp(&mut pkt, key);
+    pkt
+}
+
+pub fn build_turn_refresh(
+    tx_id: [u8; 12],
+    lifetime_sec: u32,
+    user: &str,
+    realm: &str,
+    nonce: &str,
+    key: &[u8; 16],
+) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(192);
+    pkt.extend_from_slice(&TURN_REFRESH_REQ.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&STUN_COOKIE.to_be_bytes());
+    pkt.extend_from_slice(&tx_id);
+    push_attr(&mut pkt, ATTR_LIFETIME, &lifetime_sec.to_be_bytes());
+    push_attr(&mut pkt, ATTR_USERNAME, user.as_bytes());
+    push_attr(&mut pkt, ATTR_REALM, realm.as_bytes());
+    push_attr(&mut pkt, ATTR_NONCE, nonce.as_bytes());
+    finish_stun_key_integrity_and_fp(&mut pkt, key);
+    pkt
+}
+
+pub fn build_turn_send_ind(peer_ip_be: u32, peer_port: u16, payload: &[u8]) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(40 + payload.len());
+    pkt.extend_from_slice(&TURN_SEND_IND.to_be_bytes());
+    pkt.extend_from_slice(&0u16.to_be_bytes());
+    pkt.extend_from_slice(&STUN_COOKIE.to_be_bytes());
+    pkt.extend_from_slice(&[0u8; 12]);
+    let xpeer = encode_xor_addr(peer_ip_be, peer_port);
+    push_attr(&mut pkt, ATTR_XOR_PEER_ADDR, &xpeer);
+    push_attr(&mut pkt, ATTR_DATA, payload);
+    let len = (pkt.len() - 20) as u16;
+    pkt[2..4].copy_from_slice(&len.to_be_bytes());
+    pkt
+}
+
+pub struct TurnReply {
+    pub msg_type: u16,
+    pub tx_id: [u8; 12],
+    pub error_code: u16,
+    pub realm: Option<String>,
+    pub nonce: Option<String>,
+    pub relayed_ip_be: Option<u32>,
+    pub relayed_port: Option<u16>,
+}
+
+pub fn parse_turn_reply(pkt: &[u8]) -> Option<TurnReply> {
+    if pkt.len() < 20 || pkt[0] & 0xc0 != 0 {
+        return None;
+    }
+    let msg_type = u16::from_be_bytes([pkt[0], pkt[1]]);
+    let msg_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
+    let cookie = u32::from_be_bytes(pkt[4..8].try_into().ok()?);
+    if cookie != STUN_COOKIE || 20 + msg_len > pkt.len() {
+        return None;
+    }
+    let mut tx_id = [0u8; 12];
+    tx_id.copy_from_slice(&pkt[8..20]);
+    let mut error_code = 0u16;
+    let mut realm = None;
+    let mut nonce = None;
+    let mut relayed_ip_be = None;
+    let mut relayed_port = None;
+
+    let mut pos = 20usize;
+    let end = 20 + msg_len;
+    while pos + 4 <= end {
+        let kind = u16::from_be_bytes([pkt[pos], pkt[pos + 1]]);
+        let len = u16::from_be_bytes([pkt[pos + 2], pkt[pos + 3]]) as usize;
+        pos += 4;
+        if pos + len > end {
+            break;
+        }
+        let val = &pkt[pos..pos + len];
+        match kind {
+            ATTR_ERROR_CODE if len >= 4 => {
+                let class = (val[2] & 0x07) as u16;
+                let number = val[3] as u16;
+                error_code = class * 100 + number;
+            }
+            ATTR_REALM => {
+                if let Ok(s) = core::str::from_utf8(val) {
+                    realm = Some(s.into());
+                }
+            }
+            ATTR_NONCE => {
+                if let Ok(s) = core::str::from_utf8(val) {
+                    nonce = Some(s.into());
+                }
+            }
+            ATTR_XOR_RELAYED_ADDR => {
+                if let Some((ip, port)) = decode_xor_addr(val) {
+                    relayed_ip_be = Some(ip);
+                    relayed_port = Some(port);
+                }
+            }
+            _ => {}
+        }
+        pos += (len + 3) & !3;
+    }
+    Some(TurnReply { msg_type, tx_id, error_code, realm, nonce, relayed_ip_be, relayed_port })
+}
+
+pub fn parse_turn_data_ind(pkt: &[u8]) -> Option<(u32, u16, &[u8])> {
+    if pkt.len() < 20 || pkt[0] & 0xc0 != 0 {
+        return None;
+    }
+    let msg_type = u16::from_be_bytes([pkt[0], pkt[1]]);
+    if msg_type != TURN_DATA_IND {
+        return None;
+    }
+    let msg_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
+    let cookie = u32::from_be_bytes(pkt[4..8].try_into().ok()?);
+    if cookie != STUN_COOKIE || 20 + msg_len > pkt.len() {
+        return None;
+    }
+    let mut peer: Option<(u32, u16)> = None;
+    let mut data: Option<&[u8]> = None;
+    let mut pos = 20usize;
+    let end = 20 + msg_len;
+    while pos + 4 <= end {
+        let kind = u16::from_be_bytes([pkt[pos], pkt[pos + 1]]);
+        let len = u16::from_be_bytes([pkt[pos + 2], pkt[pos + 3]]) as usize;
+        pos += 4;
+        if pos + len > end {
+            break;
+        }
+        let val = &pkt[pos..pos + len];
+        match kind {
+            ATTR_XOR_PEER_ADDR => peer = decode_xor_addr(val),
+            ATTR_DATA => data = Some(val),
+            _ => {}
+        }
+        pos += (len + 3) & !3;
+    }
+    match (peer, data) {
+        (Some((ip, port)), Some(slice)) => Some((ip, port, slice)),
+        _ => None,
+    }
+}
+
 /* =========================== RFC 8829 SDP =========================== */
 
 #[derive(Clone, Debug)]
