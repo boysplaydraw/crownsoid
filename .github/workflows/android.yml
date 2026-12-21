@@ -1,7 +1,13 @@
 name: Android phone and TV
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag (e.g. v0.1.13-android.10) to publish Android.apk'
+        required: false
+        type: string
 permissions:
-  contents: read
+  contents: write
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -42,3 +48,18 @@ jobs:
         with:
           name: Android
           path: Android.apk
+      - name: Publish GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          SHA=$(sha256sum Android.apk | awk '{print $1}')
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" Android.apk --clobber
+          else
+            gh release create "$RELEASE_TAG" Android.apk \
+              --target "${{ github.ref_name }}" \
+              --title "Crownsoid Android $RELEASE_TAG" \
+              --notes "Crownsoid Android $RELEASE_TAG (\`minSdk 28\`, \`arm64-v8a\` / \`armeabi-v7a\` / \`x86\` / \`x86_64\`) — SHA-256: \`$SHA\`"
+          fi
