@@ -17,8 +17,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Configure Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER=$(command -v sdkmanager || ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            NDK_DIR=$(ls -d "$SDK_ROOT"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$NDK_DIR" ]; then echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"; fi
+          fi
       - name: Rebuild JNI libraries with Rust and Android NDK
         run: |
           rustup toolchain install 1.85.0 --profile minimal
