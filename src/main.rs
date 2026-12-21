@@ -15,11 +15,12 @@ mod net;
 mod playback;
 #[cfg(windows)]
 mod stats;
+mod speedtest;
 mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.13";
+const VERSION: &str = "0.1.14";
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;
@@ -42,6 +43,7 @@ const SETTINGS_TABS: [&str; 4] = ["Yayın", "Arayüz", "Hata Bildir", "Hakkında
 const SCALING_MODES: [&str; 2] = ["Sığdır", "Doldur"];
 const HUD_POSITIONS: [&str; 4] = ["Sol üst", "Sağ üst", "Sol alt", "Sağ alt"];
 const HUD_SIZES: [&str; 3] = ["Küçük", "Normal", "Büyük"];
+const SORT_MODES: [&str; 3] = ["Varsayılan", "A → Z", "Z → A"];
 const CONTENT: usize = TABS.len() + 1;
 const OPTIONS: [&[&str]; 4] = [
     &["1920 × 1080", "2560 × 1440", "3840 × 2160", "1280 × 720"],
@@ -126,6 +128,9 @@ struct App {
     auto_update: bool,
     compact_cards: bool,
     reset_confirm: bool,
+    sort_mode: usize,
+    store_filter: String,
+    speedtest: speedtest::SpeedTester,
     updater: update::Updater,
     page: usize,
     offset: usize,
@@ -155,6 +160,9 @@ impl Default for App {
             auto_update: true,
             compact_cards: false,
             reset_confirm: false,
+            sort_mode: 0,
+            store_filter: String::new(),
+            speedtest: speedtest::SpeedTester::default(),
             updater: update::Updater::default(),
             page: 0,
             offset: 0,
@@ -247,6 +255,9 @@ impl App {
         if let Some(err) = self.account.error.or(self.account.storage_error) {
             s.push_str(&format!("\n- Son hata: {err}"));
         }
+        if let Some(ping) = self.speedtest.diagnostic_summary() {
+            s.push_str(&format!("\n- Sunucu MS: {ping}"));
+        }
         if let update::UpdateState::Error(err) = &self.updater.state {
             s.push_str(&format!("\n- Güncelleme hatası: {err}"));
         }
@@ -273,6 +284,7 @@ impl App {
         }
         self.account.details = None;
         self.reset_confirm = false;
+        self.store_filter.clear();
         self.page = n;
         if n <= INSTALL {
             self.account.select(n);
@@ -473,9 +485,65 @@ impl App {
                     self.account.toggle()
                 }
             }
+            Action::CycleSort => {
+                self.sort_mode = (self.sort_mode + 1) % SORT_MODES.len();
+                self.offset = 0;
+            }
+            Action::CycleFilter => {
+                let stores = available_stores(self.account.view(self.page).games);
+                if stores.is_empty() {
+                    self.store_filter.clear();
+                } else if self.store_filter.is_empty() {
+                    self.store_filter = stores[0].clone();
+                } else {
+                    let pos = stores
+                        .iter()
+                        .position(|s| s.eq_ignore_ascii_case(&self.store_filter));
+                    self.store_filter = match pos {
+                        Some(idx) if idx + 1 < stores.len() => stores[idx + 1].clone(),
+                        _ => String::new(),
+                    };
+                }
+                self.offset = 0;
+            }
+            Action::SpeedTest => {
+                self.speedtest.start(self.account.session_clone());
+                self.msg.clear();
+            }
             Action::Quit => self.quit = true,
         }
     }
+}
+fn available_stores(games: &[account::Game]) -> Vec<String> {
+    let mut stores: Vec<String> = vec![];
+    for g in games {
+        let s = g.store.trim();
+        if !s.is_empty() && !stores.iter().any(|old| old.eq_ignore_ascii_case(s)) {
+            stores.push(s.to_owned());
+        }
+    }
+    stores.sort_by_key(|s| s.to_ascii_lowercase());
+    stores
+}
+fn filtered_indices(games: &[account::Game], sort_mode: usize, store_filter: &str) -> Vec<usize> {
+    let f = store_filter.trim();
+    let mut idx: Vec<usize> = games
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| f.is_empty() || g.store.trim().eq_ignore_ascii_case(f))
+        .map(|(i, _)| i)
+        .collect();
+    match sort_mode {
+        1 => idx.sort_by_key(|&i| games[i].name.to_ascii_lowercase()),
+        2 => idx.sort_by(|&a, &b| {
+            games[b]
+                .name
+                .to_ascii_lowercase()
+                .cmp(&games[a].name.to_ascii_lowercase())
+        }),
+        _ => {}
+    }
+    idx
 }
 #[derive(Clone, Copy)]
 enum UrlTarget {
@@ -515,6 +583,9 @@ enum Action {
     InstallUpdate,
     OpenUrl(UrlTarget),
     OpenUpdateTab,
+    CycleSort,
+    CycleFilter,
+    SpeedTest,
     Bitrate,
     Overlay,
     Full,
@@ -594,13 +665,56 @@ fn layout(a: &mut App) -> Vec<Button> {
                     return b;
                 }
                 let view = a.account.view(a.page);
-                let len = view.games.len();
+                let stores = available_stores(view.games);
+                if !a.store_filter.is_empty()
+                    && !stores.is_empty()
+                    && !stores
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case(&a.store_filter))
+                {
+                    a.store_filter.clear();
+                }
+                let indices = filtered_indices(view.games, a.sort_mode, &a.store_filter);
+                let len = indices.len();
                 a.offset =
                     (a.offset / CLOUD_ROWS).min(len.saturating_sub(1) / CLOUD_ROWS) * CLOUD_ROWS;
                 for i in 0..len.saturating_sub(a.offset).min(CLOUD_ROWS) {
                     let Rect(x, y, w, h) = card_rect(i, a.compact_cards);
-                    push(x, y, w, h, String::new(), Action::Info(a.offset + i), false);
+                    push(
+                        x,
+                        y,
+                        w,
+                        h,
+                        String::new(),
+                        Action::Info(indices[a.offset + i]),
+                        false,
+                    );
                 }
+                push(
+                    610.,
+                    46.,
+                    224.,
+                    36.,
+                    format!("Sırala: {}", SORT_MODES[a.sort_mode]),
+                    Action::CycleSort,
+                    a.sort_mode != 0,
+                );
+                push(
+                    846.,
+                    46.,
+                    232.,
+                    36.,
+                    format!(
+                        "Filtre: {}",
+                        if a.store_filter.is_empty() {
+                            "Tümü"
+                        } else {
+                            &a.store_filter
+                        }
+                    ),
+                    Action::CycleFilter,
+                    !a.store_filter.is_empty(),
+                );
                 push(
                     292.,
                     570.,
@@ -677,26 +791,26 @@ fn layout(a: &mut App) -> Vec<Button> {
             }
             match a.settings_tab {
                 0 => {
-                    push(292., 176., 776., 50., "Çözünürlük".into(), Action::Opt(0), false);
+                    push(292., 172., 776., 46., "Çözünürlük".into(), Action::Opt(0), false);
                     for (j, &value) in FPS_ORDER.iter().enumerate() {
                         push(
                             589. + j as f32 * 118.,
-                            241.,
+                            230.,
                             110.,
-                            40.,
+                            38.,
                             OPTIONS[1][value].into(),
                             Action::Fps(value),
                             a.prefs[1] == value,
                         );
                     }
-                    push(292., 296., 382., 50., "Codec".into(), Action::Opt(2), false);
-                    push(686., 296., 382., 50., "Çözücü".into(), Action::Opt(3), false);
+                    push(292., 280., 382., 46., "Codec".into(), Action::Opt(2), false);
+                    push(686., 280., 382., 46., "Çözücü".into(), Action::Opt(3), false);
                     for (j, name) in SCALING_MODES.iter().enumerate() {
                         push(
                             768. + j as f32 * 150.,
-                            361.,
+                            338.,
                             140.,
-                            40.,
+                            38.,
                             (*name).into(),
                             Action::Scale(j),
                             a.scale_mode == j,
@@ -704,11 +818,25 @@ fn layout(a: &mut App) -> Vec<Button> {
                     }
                     push(
                         292.,
-                        420.,
+                        388.,
                         776.,
-                        92.,
+                        84.,
                         "Bağlantı hızı (bitrate)".into(),
                         Action::Bitrate,
+                        false,
+                    );
+                    push(
+                        862.,
+                        499.,
+                        186.,
+                        44.,
+                        if a.speedtest.running() {
+                            "Test ediliyor..."
+                        } else {
+                            "Testi başlat"
+                        }
+                        .into(),
+                        Action::SpeedTest,
                         false,
                     );
                 }
@@ -813,7 +941,7 @@ fn layout(a: &mut App) -> Vec<Button> {
                             414.,
                             236.,
                             46.,
-                            if cfg!(windows) {
+                            if cfg!(windows) || update::is_appimage() {
                                 "İndir ve kur"
                             } else {
                                 "Sürümü indir"
@@ -987,19 +1115,24 @@ fn card_rect(i: usize, compact: bool) -> Rect {
 fn paint_library(a: &App, t: &ui::Theme) {
     let font = t.regular;
     let account = a.account.view(a.page);
-    let list = account.games;
+    let raw_list = account.games;
+    let indices = filtered_indices(raw_list, a.sort_mode, &a.store_filter);
     let status = if account.loading {
         "Eşitleniyor...".to_owned()
     } else if account.error.is_some() {
         "Eşitleme durdu".to_owned()
     } else {
         let age = account.age;
-        format!(
-            "{}{} oyun  •  {} sn önce",
-            list.len(),
-            if account.more { "+" } else { "" },
-            age
-        )
+        if !a.store_filter.is_empty() {
+            format!("{} / {} oyun  •  {} sn önce", indices.len(), raw_list.len(), age)
+        } else {
+            format!(
+                "{}{} oyun  •  {} sn önce",
+                indices.len(),
+                if account.more { "+" } else { "" },
+                age
+            )
+        }
     };
     let status_color = if account.error.is_some() {
         0xffce6c
@@ -1011,12 +1144,17 @@ fn paint_library(a: &App, t: &ui::Theme) {
     ui::bordered(Rect(sx, 96., sw, 32.), 16., CARD, 0x223044, 1.);
     unsafe { DrawCircle((sx + 15.) as i32, 112, 4., rgb(status_color)) }
     label(font, &status, sx + 26., 104., 15.5, status_color);
-    if list.is_empty() {
+    if indices.is_empty() {
         ui::bordered(Rect(292., 159., 786., 302.), 14., CARD, 0x223044, 1.);
         let (title, line) = if account.loading {
             ("Liste yükleniyor", "Boosteroid oyunları alınıyor...")
         } else if account.error.is_some() {
             ("Kütüphane yüklenemedi", "Ayrıntıları aşağıda görebilirsin.")
+        } else if !a.store_filter.is_empty() {
+            (
+                "Filtreyle eşleşen oyun yok",
+                "Mağaza filtresini değiştirmek için Filtre butonuna bas.",
+            )
         } else {
             (
                 "Henüz oyun yok",
@@ -1026,7 +1164,8 @@ fn paint_library(a: &App, t: &ui::Theme) {
         label(t.bold, title, 325., 246., 32., WHITE);
         label(font, line, 325., 305., 20., DIM);
     }
-    for (i, game) in list.iter().skip(a.offset).take(CLOUD_ROWS).enumerate() {
+    for (i, &orig_idx) in indices.iter().skip(a.offset).take(CLOUD_ROWS).enumerate() {
+        let game = &raw_list[orig_idx];
         let title = &game.name;
         let compact = a.compact_cards;
         let r @ Rect(x, y, w, h) = card_rect(i, compact);
@@ -1176,14 +1315,14 @@ fn paint_library(a: &App, t: &ui::Theme) {
         if let Some(detail) = &account.detail {
             label(font, detail, 292., 529., 16., DIM);
         }
-    } else if !list.is_empty() {
+    } else if !indices.is_empty() {
         label(font, "Ayrıntılar için bir oyun seç.", 292., 514., 17., DIM);
     }
-    if list.len() > CLOUD_ROWS {
+    if indices.len() > CLOUD_ROWS {
         let page = format!(
             "{} / {}{}",
             1 + a.offset / CLOUD_ROWS,
-            list.len().div_ceil(CLOUD_ROWS),
+            indices.len().div_ceil(CLOUD_ROWS),
             if account.more { "+" } else { "" }
         );
         let pw = width(t.bold, &page, 16.) + 24.;
@@ -1307,6 +1446,7 @@ fn main() -> std::io::Result<()> {
                 }
             }
             a.poll_account();
+            a.speedtest.poll();
             if a.updater.poll() {
                 a.quit = true;
                 break;
@@ -1334,7 +1474,7 @@ fn main() -> std::io::Result<()> {
             });
             if let Some(i) = hit.filter(|&i| click && matches!(buttons[i].2, Action::Bitrate)) {
                 a.focus = i;
-                let track_y = buttons[i].0 .1 + 54.;
+                let track_y = buttons[i].0 .1 + 48.;
                 dragging = ((mouse.1 - offset.1) / z - track_y).abs() <= 18.;
             }
             if dragging {
@@ -1711,4 +1851,64 @@ fn overlay_uses_measured_frame_interval() {
         p.sample(0.5 + i as f64 / 60.);
     }
     assert!((p.frame_ms.unwrap() - 1000. / 60.).abs() < 0.001);
+}
+#[test]
+fn sort_and_filter_games() {
+    let g = |id, name: &str, store: &str| account::Game {
+        id: Some(id),
+        name: name.into(),
+        store: store.into(),
+        ..Default::default()
+    };
+    let list = vec![
+        g(1, "Zelda", "Epic"),
+        g(2, "Apex", "Steam"),
+        g(3, "cyberpunk", "steam"),
+    ];
+    assert_eq!(available_stores(&list), vec!["Epic", "Steam"]);
+    assert_eq!(filtered_indices(&list, 0, ""), vec![0, 1, 2]);
+    assert_eq!(filtered_indices(&list, 1, ""), vec![1, 2, 0]);
+    assert_eq!(filtered_indices(&list, 2, ""), vec![0, 2, 1]);
+    assert_eq!(filtered_indices(&list, 1, "Steam"), vec![1, 2]);
+    assert_eq!(filtered_indices(&list, 0, "EPIC"), vec![0]);
+}
+#[test]
+fn connected_library_buttons_reachable_without_overlap() {
+    let sample: Vec<_> = (1..=10)
+        .map(|i| account::Game {
+            id: Some(i),
+            name: format!("Game {i}"),
+            store: if i % 2 == 0 { "Steam" } else { "Epic" }.into(),
+            ..Default::default()
+        })
+        .collect();
+    let mut a = App::default();
+    a.account = account::Account::test_connected(sample);
+    a.go(MY);
+    let b = layout(&mut a);
+    for (i, Button(Rect(x, y, w, h), _, _, _)) in b.iter().enumerate() {
+        assert!(*x >= 0. && *y >= 0. && x + w <= 1120. && y + h <= 700.);
+        for Button(Rect(xx, yy, ww, hh), _, _, _) in &b[..i] {
+            assert!(
+                x + w <= *xx || xx + ww <= *x || y + h <= *yy || yy + hh <= *y,
+                "connected MY button {i} overlaps"
+            );
+        }
+    }
+    let mut seen = vec![false; b.len()];
+    let mut todo = vec![MY];
+    while let Some(i) = todo.pop() {
+        if seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        for (x, y) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+            todo.push(navigate(&b, i, x, y));
+        }
+    }
+    for (i, item) in b.iter().enumerate() {
+        assert!(seen[i], "connected MY unreachable: {}", item.1);
+    }
+    assert!(b.iter().any(|x| matches!(x.2, Action::CycleSort)));
+    assert!(b.iter().any(|x| matches!(x.2, Action::CycleFilter)));
 }

@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.14" date="2026-12-21">
+      <description>
+        <p>4-tab Settings UI, library Sort &amp; Filter, Boosteroid server MS latency test, active TURN + Google STUN fallback, and GitHub auto-update with AppImage self-update.</p>
+        <p xml:lang="tr">4 sekmeli Ayarlar arayüzü, kütüphane Sırala &amp; Filtrele, Boosteroid sunucu MS gecikme testi, aktif TURN + Google STUN yedeği ve AppImage otomatik güncelleme desteği.</p>
+      </description>
+    </release>
     <release version="0.1.13" date="2026-12-20">
       <description>
         <p>Unified Obsidian/Mint interface, bordered game cards, updated metadata and packaging fix.</p>

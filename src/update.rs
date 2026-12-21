@@ -1,7 +1,7 @@
 //! GitHub Releases auto-updater and external URL helpers for desktop clients.
 //! Uses only system curl (no external TLS crates) and sends zero account tokens.
 use json::JsonValue;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use std::{fs, io::Read};
 use std::{
     path::{Path, PathBuf},
@@ -14,7 +14,7 @@ pub const REPO_URL: &str = "https://github.com/boysplaydraw/crownsoid";
 const RELEASES_API: &str =
     "https://api.github.com/repos/boysplaydraw/crownsoid/releases?per_page=15";
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const MAX_DOWNLOAD_BYTES: &str = "268435456"; // 256 MiB
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,12 +38,14 @@ pub enum UpdateState {
     Downloading(ReleaseInfo),
     #[allow(dead_code)]
     Installing(ReleaseInfo),
+    #[allow(dead_code)]
+    RestartRequired(ReleaseInfo),
     Error(String),
 }
 
 enum Msg {
     Checked(Result<Option<ReleaseInfo>, String>),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Downloaded(Result<ReleaseInfo, String>),
 }
 
@@ -309,8 +311,8 @@ pub fn build_issue_url(title: &str, body: &str) -> String {
     )
 }
 
-// Pure-Rust FIPS 180-4 SHA-256 (used to verify downloaded Windows installers).
-#[cfg(any(test, windows))]
+// Pure-Rust FIPS 180-4 SHA-256 (used to verify downloaded Windows installers and Linux AppImages).
+#[cfg(any(test, windows, target_os = "linux"))]
 const K256: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -322,7 +324,7 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-#[cfg(any(test, windows))]
+#[cfg(any(test, windows, target_os = "linux"))]
 struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
@@ -330,7 +332,7 @@ struct Sha256 {
     total_len: u64,
 }
 
-#[cfg(any(test, windows))]
+#[cfg(any(test, windows, target_os = "linux"))]
 impl Sha256 {
     fn new() -> Self {
         Self {
@@ -439,7 +441,18 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hasher.finish_hex()
 }
 
-#[cfg(windows)]
+pub fn is_appimage() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .is_some_and(|p| p.is_file());
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -648,6 +661,75 @@ fn download_and_verify_installer(info: &ReleaseInfo) -> Result<PathBuf, String> 
     Ok(final_path)
 }
 
+#[cfg(target_os = "linux")]
+fn download_and_verify_appimage(info: &ReleaseInfo) -> Result<ReleaseInfo, String> {
+    use std::os::unix::fs::PermissionsExt;
+    if !is_allowed_download_url(&info.download_url) {
+        return Err("İndirme adresi doğrulanamadı.".to_owned());
+    }
+    let current = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| "AppImage yolu bulunamadı.".to_owned())?;
+    let mut part_name = current.as_os_str().to_owned();
+    part_name.push(".new");
+    let part = PathBuf::from(part_name);
+    let _ = fs::remove_file(&part);
+
+    let mut cmd = curl_cmd()?;
+    let status = cmd
+        .args([
+            "-q",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "300",
+            "--max-filesize",
+            MAX_DOWNLOAD_BYTES,
+            "-H",
+            &format!("User-Agent: Crownsoid-Updater/{}", crate::VERSION),
+            "--output",
+        ])
+        .arg(&part)
+        .arg(&info.download_url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "İndirme başlatılamadı.".to_owned())?;
+    if !status.success() {
+        let _ = fs::remove_file(&part);
+        return Err("Güncelleme dosyası indirilemedi.".to_owned());
+    }
+    if let Some(expected) = &info.sha256 {
+        let got = file_sha256_hex(&part).map_err(|_| {
+            let _ = fs::remove_file(&part);
+            "İndirilen dosya okunamadı.".to_owned()
+        })?;
+        if !got.eq_ignore_ascii_case(expected) {
+            let _ = fs::remove_file(&part);
+            return Err("SHA-256 doğrulaması başarısız.".to_owned());
+        }
+    }
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).map_err(|_| {
+        let _ = fs::remove_file(&part);
+        "Çalıştırma izni verilemedi.".to_owned()
+    })?;
+    fs::rename(&part, &current).map_err(|_| {
+        let _ = fs::remove_file(&part);
+        "AppImage dosyası güncellenemedi.".to_owned()
+    })?;
+    Ok(info.clone())
+}
+
 impl Updater {
     pub fn busy(&self) -> bool {
         matches!(
@@ -660,7 +742,8 @@ impl Updater {
         match &self.state {
             UpdateState::Available(info)
             | UpdateState::Downloading(info)
-            | UpdateState::Installing(info) => Some(info),
+            | UpdateState::Installing(info)
+            | UpdateState::RestartRequired(info) => Some(info),
             _ => None,
         }
     }
@@ -712,6 +795,22 @@ impl Updater {
                 return true;
             }
         }
+        #[cfg(target_os = "linux")]
+        {
+            if is_appimage()
+                && info.asset_name.to_ascii_lowercase().ends_with(".appimage")
+                && is_allowed_download_url(&info.download_url)
+            {
+                let (tx, rx) = channel();
+                self.rx = Some(rx);
+                self.state = UpdateState::Downloading(info.clone());
+                thread::spawn(move || {
+                    let res = download_and_verify_appimage(&info);
+                    let _ = tx.send(Msg::Downloaded(res));
+                });
+                return true;
+            }
+        }
         open_url(&info.html_url);
         false
     }
@@ -739,7 +838,12 @@ impl Updater {
                 self.state = UpdateState::Installing(info);
                 return true;
             }
-            #[cfg(windows)]
+            #[cfg(target_os = "linux")]
+            Ok(Msg::Downloaded(Ok(info))) => {
+                self.rx = None;
+                self.state = UpdateState::RestartRequired(info);
+            }
+            #[cfg(any(windows, target_os = "linux"))]
             Ok(Msg::Downloaded(Err(e))) => {
                 self.rx = None;
                 self.state = UpdateState::Error(e);
@@ -763,6 +867,9 @@ impl Updater {
             UpdateState::Available(info) => format!("Yeni sürüm hazır: {}", info.tag),
             UpdateState::Downloading(info) => format!("İndiriliyor: {}…", info.tag),
             UpdateState::Installing(info) => format!("Kurulum başlatılıyor: {}…", info.tag),
+            UpdateState::RestartRequired(info) => {
+                format!("Güncelleme indirildi ({}). Uygulamayı yeniden başlat.", info.tag)
+            }
             UpdateState::Error(err) => format!("Güncelleme hatası: {err}"),
         }
     }

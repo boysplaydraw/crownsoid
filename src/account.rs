@@ -3,7 +3,8 @@ mod game;
 #[cfg(windows)]
 #[path = "launch.rs"]
 pub(crate) mod launch;
-use game::{Details, Game};
+use game::Details;
+pub use game::Game;
 #[path = "catalog.rs"]
 mod catalog;
 #[path = "vault.rs"]
@@ -309,6 +310,15 @@ fn request(path: &str, body: Option<&str>, session: Option<&Session>) -> Result<
     Ok((status.parse().map_err(|_| INVALID)?, data.to_owned()))
 }
 // Use the current login for the same gateway list used by the player.
+pub(crate) fn fetch_gateways_raw(session: Option<&Session>) -> Result<String> {
+    let (status, raw) = request("/api/v1/streaming/gateways", None, session)?;
+    match status {
+        200 => Ok(raw),
+        401 | 403 => Err("Ağ geçidi API erişimi reddedildi."),
+        429 => Err("API istek sınırına ulaşıldı."),
+        _ => Err("Ağ geçidi API hatası."),
+    }
+}
 #[cfg(windows)]
 pub fn gateway_count(session: Option<&Session>) -> Result<usize> {
     gateways(|path| request(path, None, session))
@@ -570,6 +580,9 @@ impl Account {
     }
     #[cfg(windows)]
     pub(crate) fn stream_session(&self) -> Option<Session> {
+        self.session_clone()
+    }
+    pub(crate) fn session_clone(&self) -> Option<Session> {
         if self.pending.is_none() {
             self.session.clone()
         } else {
@@ -620,6 +633,14 @@ impl Account {
     }
     pub fn connected(&self) -> bool {
         self.session.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_connected(games: Vec<Game>) -> Self {
+        Self {
+            session: Some(Session::parse(r#"{"access_token":"test"}"#, None).unwrap()),
+            library: Some(games),
+            ..Self::default()
+        }
     }
     pub fn remaining(&self) -> Option<u64> {
         self.started

@@ -528,7 +528,7 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
             MINT,
         );
         let pos = a.bitrate.x();
-        let cy = y + 54.;
+        let cy = y + 48.;
         surface(
             Rect(TRACK_LEFT, cy - 2., TRACK_RIGHT - TRACK_LEFT, 4.),
             2.,
@@ -541,8 +541,8 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
             DrawCircle(pos.round() as i32, cy as i32, 12., rgb(0x1b4b44));
             DrawCircle(pos.round() as i32, cy as i32, 8., rgb(MINT));
         }
-        small(t.regular, &MIN_MBPS.to_string(), TRACK_LEFT - 3., y + 65.);
-        small(t.regular, &MAX_MBPS.to_string(), TRACK_RIGHT - 20., y + 65.);
+        small(t.regular, &MIN_MBPS.to_string(), TRACK_LEFT - 3., y + 60.);
+        small(t.regular, &MAX_MBPS.to_string(), TRACK_RIGHT - 20., y + 60.);
         return;
     }
     if matches!(act, Action::Overlay) {
@@ -577,7 +577,7 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
         Action::BrowserLogin => Some(EXTERNAL),
         Action::SignIn => Some(QR),
         Action::Page(MY) => Some(MY),
-        Action::Refresh | Action::CheckUpdate => Some(REFRESH),
+        Action::Refresh | Action::CheckUpdate | Action::SpeedTest => Some(REFRESH),
         Action::Scroll(i) => Some(if *i < 0 { BACK } else { NEXT }),
         _ => None,
     };
@@ -595,10 +595,33 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
 fn draw_settings_panels(a: &App, t: &Theme) {
     match a.settings_tab {
         0 => {
-            bordered(Rect(292., 236., 776., 50.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Kare hızı", 315., 251., 19., WHITE);
-            bordered(Rect(292., 356., 776., 50.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Görüntü ölçekleme", 315., 371., 19., WHITE);
+            bordered(Rect(292., 226., 776., 46.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Kare hızı", 315., 239., 19., WHITE);
+            bordered(Rect(292., 334., 776., 46.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Görüntü ölçekleme", 315., 347., 19., WHITE);
+            bordered(Rect(292., 482., 776., 78.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Boosteroid Sunucu MS Testi", 314., 494., 17., WHITE);
+            let sum_color = match a.speedtest.state {
+                speedtest::SpeedState::Done(_) => MINT,
+                speedtest::SpeedState::Error(_) => 0xffbd88,
+                _ => SUB,
+            };
+            label(
+                t.regular,
+                &fit(t.regular, &a.speedtest.summary_line(), 15., 530.),
+                314.,
+                518.,
+                15.,
+                sum_color,
+            );
+            label(
+                t.regular,
+                &fit(t.regular, &a.speedtest.detail_line(), 13.5, 530.),
+                314.,
+                538.,
+                13.5,
+                MUTED,
+            );
         }
         1 => {
             bordered(Rect(292., 234., 776., 48.), 10., CARD, BORDER, 1.);
@@ -687,7 +710,8 @@ fn draw_settings_panels(a: &App, t: &Theme) {
             let st_color = match a.updater.state {
                 update::UpdateState::Available(_)
                 | update::UpdateState::Downloading(_)
-                | update::UpdateState::Installing(_) => MINT,
+                | update::UpdateState::Installing(_)
+                | update::UpdateState::RestartRequired(_) => MINT,
                 update::UpdateState::Error(_) => 0xffbd88,
                 _ => SUB,
             };

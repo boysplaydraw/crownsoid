@@ -77,16 +77,96 @@ static int network_init(void) {
 static struct {
     char url[1024], authorization[16384], extra[16384], body[32768];
     unsigned char data[MAX_REPLY];
-    int code,len,github;
+    int code,len,github,ping;
     SDL_atomic_t busy,done,stop;
     SDL_Thread *thread;
 } job;
+
+static int is_valid_boosteroid_host(const char *h) {
+    if(!h || !*h)return 0;
+    size_t len=strlen(h);
+    const char *suf=".boosteroid.com";
+    size_t slen=strlen(suf);
+    if(len<=slen || len>253)return 0;
+    for(size_t i=0;i<slen;i++){
+        unsigned char a=(unsigned char)h[len-slen+i];
+        unsigned char b=(unsigned char)suf[i];
+        if(a>='A'&&a<='Z')a=(unsigned char)(a+32);
+        if(a!=b)return 0;
+    }
+    for(size_t i=0;i<len;i++){
+        unsigned char c=(unsigned char)h[i];
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.'))return 0;
+    }
+    return 1;
+}
+
+extern int net_resolve(const char *host, uint32_t *out_ip_be);
+
+static void run_ping_test_once(void) {
+    job.code=0;
+    job.len=0;
+    char csv[1024];
+    strncpy(csv,job.body,sizeof(csv)-1);
+    csv[sizeof(csv)-1]=0;
+    int off=snprintf((char*)job.data,MAX_REPLY,"[");
+    int first=1,count=0;
+    char *saveptr=NULL;
+    char *tok=strtok_r(csv,",",&saveptr);
+    while(tok && count<4){
+        if(is_valid_boosteroid_host(tok)){
+            count++;
+            uint32_t ip=0;
+            if(net_resolve(tok,&ip)==0 && ip!=0){
+                uint32_t min_ms=0xffffffffu,max_ms=0,sum_ms=0;
+                int ok=0;
+                for(int s=0;s<3;s++){
+                    int fd=sceNetSocket("crown-ping",ORBIS_NET_AF_INET,ORBIS_NET_SOCK_STREAM,0);
+                    if(fd<0)continue;
+                    OrbisNetSockaddr addr={0};
+                    addr.len=sizeof(addr);
+                    addr.sa_family=ORBIS_NET_AF_INET;
+                    uint16_t p=sceNetHtons(443);
+                    memcpy(addr.sa_data,&p,2);
+                    memcpy(addr.sa_data+2,&ip,4);
+                    uint32_t t0=ticks();
+                    int rc=sceNetConnect(fd,&addr,sizeof(addr));
+                    uint32_t dt=ticks()-t0;
+                    sceNetSocketClose(fd);
+                    if(rc>=0){
+                        if(dt==0)dt=1;
+                        if(dt<min_ms)min_ms=dt;
+                        if(dt>max_ms)max_ms=dt;
+                        sum_ms+=dt;
+                        ok++;
+                    }
+                }
+                if(ok>0 && off<MAX_REPLY-160){
+                    uint32_t avg=sum_ms/(uint32_t)ok;
+                    uint32_t jit=max_ms>=min_ms?max_ms-min_ms:0;
+                    off+=snprintf((char*)job.data+off,MAX_REPLY-off,
+                        "%s{\"host\":\"%s\",\"avg\":%u,\"min\":%u,\"jitter\":%u}",
+                        first?"":",",tok,avg,min_ms,jit);
+                    first=0;
+                }
+            }
+        }
+        tok=strtok_r(NULL,",",&saveptr);
+    }
+    if(off<MAX_REPLY-2){
+        off+=snprintf((char*)job.data+off,MAX_REPLY-off,"]");
+    }
+    job.len=off;
+    job.code=200;
+    job.ping=0;
+    memset(job.body,0,sizeof job.body);
+}
 
 static void run_ui_http_once(void) {
     int t=-1,c=-1,r=-1,code=0;
     job.code=job.len=0;
     if(http<0)goto finish;
-    const char *ua=job.github?"Crownsoid-PS4/0.1.13":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
+    const char *ua=job.github?"Crownsoid-PS4/0.1.14":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
     t=sceHttpCreateTemplate(http,ua,ORBIS_HTTP_VERSION_1_1,0);
     if(t<0)goto finish;
     // Keep system TLS verification enabled, and never forward account headers.
@@ -130,6 +210,7 @@ finish:
     if(c>=0)sceHttpDeleteConnection(c);
     if(t>=0)sceHttpDeleteTemplate(t);
     job.github=0;
+    job.ping=0;
     memset(job.authorization,0,sizeof job.authorization);
     memset(job.extra,0,sizeof job.extra);
     memset(job.body,0,sizeof job.body);
@@ -142,7 +223,8 @@ static int worker_loop(void *unused) {
             pause_ms(5);
             continue;
         }
-        run_ui_http_once();
+        if(job.ping) run_ping_test_once();
+        else run_ui_http_once();
         SDL_AtomicSet(&job.done,1);
         SDL_AtomicSet(&job.busy,0);
     }
@@ -166,6 +248,7 @@ int begin_request(const char *path,const char *auth,const char *extra,const char
     strcpy(job.extra,extra);
     strcpy(job.body,body);
     job.github=0;
+    job.ping=0;
     job.code=job.len=0;
     SDL_AtomicSet(&job.done,0);
     SDL_AtomicSet(&job.busy,1);
@@ -186,6 +269,28 @@ int begin_update_check(void) {
     job.extra[0]=0;
     job.body[0]=0;
     job.github=1;
+    job.ping=0;
+    job.code=job.len=0;
+    SDL_AtomicSet(&job.done,0);
+    SDL_AtomicSet(&job.busy,1);
+    return 0;
+}
+
+int begin_ping_test(const char *hosts_csv) {
+    if(net_pool<0 || !hosts_csv || strlen(hosts_csv)>1000)return -1;
+    if(SDL_AtomicGet(&job.busy) || SDL_AtomicGet(&job.done))return -2;
+    if(!job.thread){
+        SDL_AtomicSet(&job.stop,0);
+        job.thread=SDL_CreateThreadWithStackSize(worker_loop,"crown-http",512*1024,NULL);
+        if(!job.thread)job.thread=SDL_CreateThread(worker_loop,"crown-http",NULL);
+        if(!job.thread)return -5;
+    }
+    strncpy(job.body,hosts_csv,sizeof(job.body)-1);
+    job.body[sizeof(job.body)-1]=0;
+    job.authorization[0]=0;
+    job.extra[0]=0;
+    job.github=0;
+    job.ping=1;
     job.code=job.len=0;
     SDL_AtomicSet(&job.done,0);
     SDL_AtomicSet(&job.busy,1);

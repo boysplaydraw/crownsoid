@@ -30,10 +30,13 @@ mod runtime {
 }
 const APPS:&str="/api/v1/boostore/applications";
 const QR:&str="https://cloud.boosteroid.com/api/v1/auth/login/qr-code/validate?auth-code=";
-const TABS:[&str;5]=["Library","My Library","Install","Yayın ayarları","Hesap"];
+const TABS:[&str;5]=["Library","My Library","Install","Ayarlar","Hesap"];
+const SETTINGS_TABS:[&str;4]=["Yayın","Arayüz","Hata Bildir","Hakkında"];
+const SORT_NAMES:[&str;3]=["Varsayılan","A-Z","Z-A"];
 const LIMIT:usize=50;
 const LIFE:u32=300_000;
 const DENIED:&str="Oturum doğrulanamadı. Hesap sekmesinden tekrar giriş yap.";
+const ISSUES_QR_URL:&str="https://github.com/boysplaydraw/crownsoid/issues/new";
 fn field<'a>(v:&'a Value,keys:&[&str])->&'a str{
     keys.iter().filter_map(|k|v.get(*k)?.as_str()).map(str::trim).find(|s|!s.is_empty()).unwrap_or("")
 }
@@ -67,11 +70,14 @@ fn uuid(mut b:[u8;16])->String{
 fn qr(code:&str)->Option<QrCode>{
     QrCode::encode_text(&format!("{QR}{code}"),QrCodeEcc::Medium).ok()
 }
+fn qr_url(url:&str)->Option<QrCode>{
+    QrCode::encode_text(url,QrCodeEcc::Medium).ok()
+}
 #[derive(Clone)]
-struct Session {auth:String,extra:String,refresh:String,res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,last:Option<Active>}
+struct Session {auth:String,extra:String,refresh:String,res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,auto_update:u8,last:Option<Active>}
 impl Default for Session{
     fn default()->Self{
-        Self{auth:String::new(),extra:String::new(),refresh:String::new(),res:0,fps:0,mbps:15,hwdec:0,hud:0,last:None}
+        Self{auth:String::new(),extra:String::new(),refresh:String::new(),res:0,fps:0,mbps:15,hwdec:0,hud:0,auto_update:1,last:None}
     }
 }
 fn res_name(r:u8)->&'static str{if r==1{"1920x1080"}else{"1280x720 (Önerilen)"}}
@@ -128,6 +134,7 @@ impl Session{
     fn encoded(&self)->Vec<u8>{
         json!({"access_token":self.auth,"authorization_data":self.extra,"refresh_token":self.refresh,
                "res":self.res,"fps":self.fps,"mbps":valid_mbps(self.mbps),"hwdec":self.hwdec,"hud":self.hud,
+               "auto_update":self.auto_update,
                "last":self.last.as_ref().map(|a|json!({"appId":a.app,"sessionId":a.sid,"appName":a.name}))}).to_string().into_bytes()
     }
     fn local(v:&Value)->Option<Self>{
@@ -138,6 +145,7 @@ impl Session{
         // Default to safe software decoder (0); ignore stale legacy "dec": 0 from v01.03..v01.05.
         s.hwdec=if num(v,&["hwdec"])==1{1}else{0};
         s.hud=if num(v,&["hud"])==1{1}else{0};
+        s.auto_update=match v.get("auto_update").and_then(Value::as_u64){Some(0)=>0,_=>1};
         s.last=active(&v["last"]).ok().flatten();
         Some(s)
     }
@@ -155,7 +163,73 @@ fn game(v:&Value)->Option<Game>{
     Some(Game{id,title:title.chars().take(150).collect(),store:store.chars().take(40).collect(),
         description:description.chars().take(900).collect()})
 }
-const PS4_RELEASE_VER:&str="0.1.13";
+#[derive(Clone,Debug,PartialEq)]
+struct PingResult {label:String,host:String,avg_ms:u32,jitter_ms:u32}
+fn quality_for_ms(ms:u32)->&'static str{
+    if ms<30{"Mükemmel"}else if ms<=60{"İyi"}else if ms<=100{"Orta"}else{"Yüksek gecikme"}
+}
+fn is_boosteroid_host_ps4(raw:&str)->bool{
+    let h=raw.trim().to_ascii_lowercase();
+    if h.is_empty() || h.len()>253 || !h.ends_with(".boosteroid.com") || h.starts_with('.') || h.contains(".."){
+        return false;
+    }
+    h.split('.').all(|part| !part.is_empty() && !part.starts_with('-') && !part.ends_with('-')
+        && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'-'))
+}
+fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
+    fn extract_host(raw:&str)->Option<String>{
+        let mut s=raw.trim();
+        for p in ["https://","http://","wss://","ws://"]{
+            if s.len()>=p.len() && s[..p.len()].eq_ignore_ascii_case(p){s=&s[p.len()..];break;}
+        }
+        let auth=s.split(['/','?','#']).next()?;
+        if auth.is_empty() || auth.contains('@'){return None}
+        let host=auth.split(':').next()?.to_ascii_lowercase();
+        is_boosteroid_host_ps4(&host).then_some(host)
+    }
+    fn walk(val:&Value,out:&mut Vec<(String,String)>,depth:u8){
+        if depth==0 || out.len()>=4{return}
+        if let Some(arr)=val.as_array(){
+            for item in arr{walk(item,out,depth-1);}
+            return;
+        }
+        if let Some(s)=val.as_str(){
+            if let Some(h)=extract_host(s){
+                if !out.iter().any(|(_,eh)|eh==&h){
+                    let lbl=h.strip_suffix(".boosteroid.com").unwrap_or(&h).into();
+                    out.push((lbl,h));
+                }
+            }
+            return;
+        }
+        if let Some(obj)=val.as_object(){
+            for k in ["url","address","host","hostname","domain","gateway","gw"]{
+                if let Some(s)=obj.get(k).and_then(Value::as_str){
+                    if let Some(h)=extract_host(s){
+                        if !out.iter().any(|(_,eh)|eh==&h){
+                            let lbl=field(val,&["name","location","city","region","country"]);
+                            let label=if lbl.is_empty(){h.strip_suffix(".boosteroid.com").unwrap_or(&h).into()}else{lbl.chars().take(28).collect()};
+                            out.push((label,h));
+                        }
+                        break;
+                    }
+                }
+            }
+            for k in ["data","gateways","items","results","gateway","gw"]{
+                if let Some(child)=obj.get(k){
+                    if child.is_array() || child.is_object(){walk(child,out,depth-1);}
+                }
+            }
+        }
+    }
+    let mut out=Vec::new();
+    walk(v,&mut out,6);
+    if out.is_empty(){
+        out.push((String::from("Boosteroid Bulut"),String::from("cloud.boosteroid.com")));
+    }
+    out
+}
+const PS4_RELEASE_VER:&str="0.1.14";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String}
 fn parse_ver_triplet(raw:&str)->Option<(u32,u32,u32)>{
@@ -197,7 +271,7 @@ fn parse_ps4_update(v:&Value,current:&str)->Option<UpdateInfo>{
     best.map(|(_,info)|info)
 }
 #[derive(Clone,Copy,PartialEq,Debug)]
-enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,UpdateCheck}
+enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,UpdateCheck,Gateways,PingTest}
 fn pending(status:i32,body:&Value)->bool{
     matches!(status,202|204) || (status==401 && num(body,&["error_code"])==940199 && num(body,&["error_number"])==10000119)
 }
@@ -211,7 +285,8 @@ fn route(r:Request,page:usize,code:&str,s:&Session)->(String,String,bool){
         Request::Info(id)=>(format!("{APPS}/{id}"),String::new(),true),
         Request::Page(0)=>(format!("{APPS}/installed?page={page}&paginate={LIMIT}"),String::new(),true),
         Request::Page(id)=>(format!("{APPS}?collection={id}&page={page}&paginate={LIMIT}"),String::new(),true),
-        Request::UpdateCheck=>(String::new(),String::new(),false),
+        Request::Gateways=>(String::from("/api/v1/streaming/gateways"),String::new(),true),
+        Request::UpdateCheck|Request::PingTest=>(String::new(),String::new(),false),
     }
 }
 
@@ -278,7 +353,7 @@ mod tests {
     }
     #[test] fn local_roundtrip(){
         let s=Session{auth:"Bearer tok".into(),extra:"ex".into(),refresh:"rf".into(),
-            res:1,fps:0,mbps:35,hwdec:0,hud:1,last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
+            res:1,fps:0,mbps:35,hwdec:0,hud:1,auto_update:1,last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
         let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
         let restored=Session::local(&v).unwrap();
         assert_eq!(restored.res,1);

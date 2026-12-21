@@ -91,6 +91,38 @@ fn ice_servers(data: &JsonValue) -> Vec<CString> {
     }
     out
 }
+const GOOGLE_STUN: [&str; 2] = [
+    "stun:stun.l.google.com:19302",
+    "stun:stun2.l.google.com:19302",
+];
+fn append_google_stun(ice: &mut Vec<CString>) {
+    for server in GOOGLE_STUN {
+        let present = ice.iter().any(|existing| {
+            existing
+                .to_str()
+                .is_ok_and(|s| s.eq_ignore_ascii_case(server))
+        });
+        if !present {
+            ice.push(CString::new(server).unwrap());
+        }
+    }
+}
+fn merge_ice_servers(sources: &[&JsonValue]) -> Vec<CString> {
+    let mut out = vec![];
+    for source in sources {
+        for server in ice_servers(source) {
+            let Ok(text) = server.to_str() else { continue };
+            let dup = out.iter().any(|existing: &CString| {
+                existing.to_str().is_ok_and(|s| s.eq_ignore_ascii_case(text))
+            });
+            if !dup {
+                out.push(server);
+            }
+        }
+    }
+    append_google_stun(&mut out);
+    out
+}
 fn answer(s: &JsonValue) -> Result<CString> {
     let v = [s, &s["answer"], &s["data"], &s["data"]["answer"]]
         .into_iter()
@@ -225,12 +257,9 @@ fn control(ws: &Socket, msg: &JsonValue, link: &Link, codec: &str) -> Result<boo
     Ok(false)
 }
 fn setup(gw: &Gateway, link: &Link, codec: &str) -> Result<Peer> {
-    let mut ice = ice_servers(&gw.call("getIceServers", None).unwrap_or(JsonValue::Null));
-    if ice.is_empty() {
-        ice.push(c"stun:stun.l.google.com:19302".into());
-        ice.push(c"stun:stun2.l.google.com:19302".into());
-    }
     let params = gw.call("getParams", None).unwrap_or(JsonValue::Null);
+    let ice_json = gw.call("getIceServers", None).unwrap_or(JsonValue::Null);
+    let ice = merge_ice_servers(&[&params, &ice_json]);
     let mut prefs = link.prefs;
     let reported = params["codec"]
         .as_str()
@@ -543,6 +572,25 @@ fn control_query_and_ice() {
     assert_eq!(
         parsed[2].to_str().unwrap(),
         "turns:u:p@example.org:443?transport=tcp"
+    );
+    let params = json::object! {
+        "iceServers": [{"urls": "TURN://relay.boosteroid.com:3478/", "username": "u", "credential": "p"}]
+    };
+    let extra = json::array![
+        {"urls": "turn://relay.boosteroid.com:3478/", "username": "u", "credential": "p"},
+        {"urls": "stun:stun.l.google.com:19302"}
+    ];
+    let merged: Vec<_> = merge_ice_servers(&[&params, &extra])
+        .into_iter()
+        .map(|s| s.into_string().unwrap())
+        .collect();
+    assert_eq!(
+        merged,
+        vec![
+            "turn:u:p@relay.boosteroid.com:3478",
+            "stun:stun.l.google.com:19302",
+            "stun:stun2.l.google.com:19302"
+        ]
     );
     assert!(answer(&object! {"type":"offer","sdp":"wrong"}).is_err());
 }

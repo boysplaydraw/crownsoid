@@ -30,20 +30,25 @@ public final class MainActivity extends Activity {
         BORDER=0xff223044, DIVIDER=0xff1b2636, INK=0xfff2f6ff, SOFT=0xff9ab0c9, MUTED=0xff647892,
         MINT=0xff65efd1, MINT_BG=0xff12332e, DARK_INK=0xff081420, WARN=0xffffce6c, BLUE=0xff62b0ff,
         DANGER_BG=0xff381a1e, DANGER_FG=0xffff9b93;
-    private static final int[] WIDTH={1280,1920,2560,3840},HEIGHT={720,1080,1440,2160},FPS={30,60,90,120},AUDIO_PCT={100,150,200,300},
+    private static final int[] WIDTH={1280,1920,2560,3840},HEIGHT={720,1080,1440,2160},FPS={30,60,90,120},
         TOUCH_MODE_VALUES={0,2},TOUCH_ALPHAS={40,65,85,100};
     private static final String[] CODECS={"H264","AV1","H265"},DECODERS={"Otomatik","Yazılım"},TABS={"Library","My Library","Install","Ayarlar"},
         SETTINGS_TABS={"Yayın","Arayüz","Hata Bildir","Hakkında"},SCALING_MODES={"Sığdır","Doldur"},
         HUD_POSITIONS={"Sağ üst","Sol üst","Sağ alt","Sol alt"},HUD_SIZES={"Küçük","Normal","Büyük"},
-        TOUCH_MODES={"Oyun kolu","Fare"};
+        TOUCH_MODES={"Oyun kolu","Fare"},SORT_MODES={"Varsayılan","A → Z","Z → A"};
     private static final String REPO_URL="https://github.com/boysplaydraw/crownsoid";
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private final ExecutorService speedExecutor=Executors.newSingleThreadExecutor();
     private final Map<Integer,List<JSONObject>> cache=new HashMap<>();
     private final int[] positions=new int[3];
     private volatile int generation;
-    private int tab,settingsTab;
-    private String search="",lastError="";
+    private int tab,settingsTab,sortMode;
+    private String search="",storeFilter="",lastError="";
+    private Button sortChip,filterChip;
+    private SpeedTest.Report speedReport;
+    private String speedStatus="";
+    private boolean speedRunning;
     private final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();
     private Updater.ReleaseInfo availableUpdate;
     private String updateStatus="";
@@ -689,7 +694,7 @@ public final class MainActivity extends Activity {
             boolean active=tab==n;
             Button b=chipButton(TABS[i],active,()->{
                 if(n==3)settings();
-                else{remember();tab=n;library(true);}
+                else{remember();if(tab!=n)storeFilter="";tab=n;library(true);}
             });
             cell(nav,b);
             if(active)b.requestFocus();
@@ -764,6 +769,32 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams qP=new LinearLayout.LayoutParams(-1,-2);
         qP.bottomMargin=dp(4);
         page.addView(searchBar,qP);
+        LinearLayout filterRow=row();
+        sortChip=chipButton("Sırala: "+SORT_MODES[sortMode],sortMode!=0,()->{
+            sortMode=(sortMode+1)%SORT_MODES.length;
+            positions[tab]=0;
+            if(cache.containsKey(tab))show(cache.get(tab),false);
+            else{sortChip.setText("Sırala: "+SORT_MODES[sortMode]);styleChip(sortChip,sortMode!=0);}
+        });
+        filterChip=chipButton("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter),!storeFilter.isEmpty(),()->{
+            List<JSONObject> src=cache.get(tab);
+            List<String> stores=src!=null?collectStores(src):Collections.emptyList();
+            if(stores.isEmpty())storeFilter="";
+            else if(storeFilter.isEmpty())storeFilter=stores.get(0);
+            else{
+                int found=-1;
+                for(int si=0;si<stores.size();si++)if(stores.get(si).equalsIgnoreCase(storeFilter)){found=si;break;}
+                storeFilter=(found>=0 && found+1<stores.size())?stores.get(found+1):"";
+            }
+            positions[tab]=0;
+            if(src!=null)show(src,false);
+            else{filterChip.setText("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter));styleChip(filterChip,!storeFilter.isEmpty());}
+        });
+        cell(filterRow,sortChip);
+        cell(filterRow,filterChip);
+        LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-1,-2);
+        fp.bottomMargin=dp(4);
+        page.addView(filterRow,fp);
         status.setTextSize(12);status.setTextColor(SOFT);
         status.setTypeface(Typeface.DEFAULT_BOLD);
         status.setPadding(dp(4),dp(2),dp(4),dp(4));
@@ -826,11 +857,59 @@ public final class MainActivity extends Activity {
         return java.text.Normalizer.normalize(value.trim().toLowerCase(Locale.ROOT),java.text.Normalizer.Form.NFD)
             .replaceAll("\\p{M}+","").replace('ı','i');
     }
+    static String gameStore(JSONObject game){
+        String store=field(game,"store","platform","storeName","platformName");
+        for(String k:new String[]{"store","platform"})if(game.optJSONObject(k)!=null){
+            String nested=field(game.optJSONObject(k),"name","title","slug");
+            if(!nested.isEmpty()){store=nested;break;}
+        }
+        return store.trim();
+    }
+    static List<String> collectStores(List<JSONObject> source){
+        List<String> stores=new ArrayList<>();
+        for(JSONObject game:source){
+            String s=gameStore(game);
+            if(s.isEmpty())continue;
+            boolean exists=false;
+            for(String old:stores)if(old.equalsIgnoreCase(s)){exists=true;break;}
+            if(!exists)stores.add(s);
+        }
+        stores.sort((a,b)->a.toLowerCase(Locale.ROOT).compareTo(b.toLowerCase(Locale.ROOT)));
+        return stores;
+    }
+    static List<JSONObject> filterAndSortGames(List<JSONObject> source,String search,String storeFilter,int sortMode){
+        String term=normalizeTitle(search==null?"":search);
+        String sf=storeFilter==null?"":storeFilter.trim();
+        List<JSONObject> out=new ArrayList<>();
+        for(JSONObject game:source){
+            if(!term.isEmpty() && !normalizeTitle(title(game)).contains(term))continue;
+            if(!sf.isEmpty() && !gameStore(game).equalsIgnoreCase(sf))continue;
+            out.add(game);
+        }
+        if(sortMode==1)out.sort((a,b)->normalizeTitle(title(a)).compareTo(normalizeTitle(title(b))));
+        else if(sortMode==2)out.sort((a,b)->normalizeTitle(title(b)).compareTo(normalizeTitle(title(a))));
+        return out;
+    }
     private void show(List<JSONObject> source,boolean focusList){
+        List<String> stores=collectStores(source);
+        if(!storeFilter.isEmpty() && !stores.isEmpty()){
+            boolean valid=false;
+            for(String s:stores)if(s.equalsIgnoreCase(storeFilter)){valid=true;break;}
+            if(!valid)storeFilter="";
+        }
+        if(sortChip!=null){
+            sortChip.setText("Sırala: "+SORT_MODES[sortMode]);
+            styleChip(sortChip,sortMode!=0);
+        }
+        if(filterChip!=null){
+            filterChip.setText("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter));
+            styleChip(filterChip,!storeFilter.isEmpty());
+        }
+        List<JSONObject> games=filterAndSortGames(source,search,storeFilter,sortMode);
         String term=normalizeTitle(search);
-        List<JSONObject> games=new ArrayList<>();
-        for(JSONObject game:source)if(term.isEmpty() || normalizeTitle(title(game)).contains(term))games.add(game);
-        status.setText(games.isEmpty() && !term.isEmpty()?"Oyun bulunamadı":(tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+" oyun");
+        boolean filtered=!term.isEmpty() || !storeFilter.isEmpty();
+        status.setText(games.isEmpty() && filtered?"Oyun bulunamadı":
+            (tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+(storeFilter.isEmpty()?"":" / "+source.size())+" oyun");
         list.setAdapter(new ArrayAdapter<JSONObject>(this,android.R.layout.simple_list_item_1,games){
             public View getView(int pos,View old,ViewGroup parent){
                 JSONObject game=getItem(pos);
@@ -1083,14 +1162,14 @@ public final class MainActivity extends Activity {
     private String appVersionName(){
         try{
             String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-            return v!=null && !v.isEmpty()?v:"0.1.13-android.10";
-        }catch(Exception e){return "0.1.13-android.10";}
+            return v!=null && !v.isEmpty()?v:"0.1.14-android.11";
+        }catch(Exception e){return "0.1.14-android.11";}
     }
     private int appVersionCode(){
         try{
             android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
             return (int)info.getLongVersionCode();
-        }catch(Exception e){return 10;}
+        }catch(Exception e){return 11;}
     }
     private String currentDiagnostics(String userNote){
         int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
@@ -1100,9 +1179,14 @@ public final class MainActivity extends Activity {
         int scaleIdx=clampIndex(pref("scale",0),SCALING_MODES.length,0);
         android.util.DisplayMetrics dm=getResources().getDisplayMetrics();
         String device=(Build.MANUFACTURER+" "+Build.MODEL).trim();
-        return buildDiagnosticReport(appVersionName(),appVersionCode(),device,Build.VERSION.RELEASE,Build.VERSION.SDK_INT,
+        String report=buildDiagnosticReport(appVersionName(),appVersionCode(),device,Build.VERSION.RELEASE,Build.VERSION.SDK_INT,
             tv,dm.widthPixels,dm.heightPixels,WIDTH[resIdx]+"×"+HEIGHT[resIdx],FPS[fpsIdx],pref("rate",20),
             CODECS[codecIdx],DECODERS[decIdx],SCALING_MODES[scaleIdx],lastError,userNote);
+        if(speedReport!=null && speedReport.best!=null){
+            SpeedTest.Result b=speedReport.best;
+            report+="\n- Sunucu MS: "+b.label+" ("+b.avgMs+" ms, ±"+b.jitterMs+" ms, "+speedReport.quality+")\n";
+        }
+        return report;
     }
     private void settings(){
         if(!"settings".equals(screen))remember();
@@ -1224,23 +1308,7 @@ public final class MainActivity extends Activity {
         scaleCard.addView(scaleRow);
         panel.addView(scaleCard,cardMargin());
 
-        // 5. Ses seviyesi
-        LinearLayout audioCard=settingCard("Ses seviyesi (Hoparlör kazancı)");
-        LinearLayout audioRow=row();
-        Button[] audioChips=new Button[AUDIO_PCT.length];
-        int audioIdx=clampIndex(pref("audio",1),AUDIO_PCT.length,1);
-        for(int i=0;i<AUDIO_PCT.length;i++){
-            int idx=i;
-            audioChips[i]=chipButton(AUDIO_PCT[i]+"%",audioIdx==i,()->{
-                set("audio",idx);
-                for(int j=0;j<audioChips.length;j++)styleChip(audioChips[j],j==idx);
-            });
-            cell(audioRow,audioChips[i]);
-        }
-        audioCard.addView(audioRow);
-        panel.addView(audioCard,cardMargin());
-
-        // 6. Bitrate slider
+        // 5. Bitrate slider
         LinearLayout rateCard=settingCard(null);
         LinearLayout rateHead=row();
         TextView rateLbl=text("Bağlantı hızı (bitrate)",14,INK);
@@ -1280,9 +1348,72 @@ public final class MainActivity extends Activity {
                 (v,on)->prefs.edit().putBoolean("auto_pip",on).apply()),cardMargin());
         }
 
+        // 9. Boosteroid Sunucu MS / Hız Testi
+        LinearLayout speedCard=settingCard("Boosteroid Sunucu MS / Hız Testi");
+        LinearLayout speedHead=row();
+        String speedSummary;
+        int speedColor=SOFT;
+        if(speedRunning){
+            speedSummary="Boosteroid sunucuları ölçülüyor…";
+            speedColor=MINT;
+        }else if(speedReport!=null && speedReport.best!=null){
+            SpeedTest.Result b=speedReport.best;
+            speedSummary="En yakın: "+b.label+"  •  "+b.avgMs+" ms (±"+b.jitterMs+" ms)  •  "+speedReport.quality;
+            speedColor=MINT;
+        }else if(!speedStatus.isEmpty()){
+            speedSummary=speedStatus;
+            speedColor=WARN;
+        }else{
+            speedSummary="Desteklenen Boosteroid ağ geçitlerine gecikme (ms) ölçülür.";
+        }
+        TextView speedTxt=text(speedSummary,13,speedColor);
+        speedTxt.setTypeface(speedReport!=null && speedReport.best!=null?Typeface.DEFAULT_BOLD:Typeface.DEFAULT);
+        speedHead.addView(speedTxt,new LinearLayout.LayoutParams(0,-2,1));
+        Button speedBtn=button(speedRunning?"Ölçülüyor…":"Testi başlat",this::runSpeedTest);
+        speedBtn.setEnabled(!speedRunning);
+        speedHead.addView(speedBtn,new LinearLayout.LayoutParams(-2,-2));
+        speedCard.addView(speedHead);
+        if(speedReport!=null && speedReport.best!=null){
+            TextView rec=text("Önerilen: "+speedReport.recommended,12,MUTED);
+            rec.setPadding(dp(2),dp(6),dp(2),dp(2));
+            speedCard.addView(rec);
+            for(int i=0;i<Math.min(4,speedReport.servers.size());i++){
+                SpeedTest.Result r=speedReport.servers.get(i);
+                TextView line=text((i+1)+". "+r.label+"  •  "+r.avgMs+" ms (min "+r.minMs+" ms, ±"+r.jitterMs+" ms)",12,i==0?MINT:SOFT);
+                line.setPadding(dp(4),dp(2),dp(4),0);
+                speedCard.addView(line);
+            }
+        }
+        panel.addView(speedCard,cardMargin());
+
         TextView note=text("Tercihler bu cihazda saklanır ve sonraki yayında uygulanır.",12,MUTED);
         note.setPadding(dp(6),dp(2),dp(6),dp(6));
         panel.addView(note);
+    }
+    private void runSpeedTest(){
+        if(speedRunning)return;
+        speedRunning=true;
+        speedStatus="";
+        if("settings".equals(screen) && settingsTab==0)settings();
+        speedExecutor.execute(()->{
+            try{
+                SpeedTest.Report report=SpeedTest.run(cloud);
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    speedRunning=false;
+                    speedReport=report;
+                    speedStatus=report.best==null?"Boosteroid sunucularına ulaşılamadı.":"";
+                    if("settings".equals(screen) && settingsTab==0)settings();
+                });
+            }catch(Exception e){
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    speedRunning=false;
+                    speedStatus="Hız testi başarısız oldu.";
+                    if("settings".equals(screen) && settingsTab==0)settings();
+                });
+            }
+        });
     }
     private void buildInterfaceSettings(LinearLayout panel){
         // 1. Performans göstergesi
@@ -1804,10 +1935,9 @@ public final class MainActivity extends Activity {
             hud.setVisibility(View.GONE);
             overlay=prefs.getBoolean("overlay",true);
             int codecIdx=clampIndex(pref("codec",0),CODECS.length,0);
-            int audioIdx=clampIndex(pref("audio",1),AUDIO_PCT.length,1);
             boolean softwareDecoder=pref("decoder",0)==1;
             stream=new Stream(getApplicationContext(),request,WIDTH[res],HEIGHT[res],FPS[pref("fps",1)],pref("rate",20),
-                AUDIO_PCT[audioIdx]/100.0,CODECS[codecIdx],softwareDecoder,video,egl,reason->later(g,()->{
+                1.0,CODECS[codecIdx],softwareDecoder,video,egl,reason->later(g,()->{
                     if(!"queue".equals(screen)){stopGame(reason);return;}
                     if(retry!=null)return;
                     status.setText(reason);
@@ -2167,6 +2297,7 @@ public final class MainActivity extends Activity {
         ui.removeCallbacksAndMessages(null);
         network.shutdown();
         updateExecutor.shutdownNow();
+        speedExecutor.shutdownNow();
         closeSignIn();
         super.onDestroy();
     }
