@@ -9,6 +9,7 @@ extern "C" {
     fn ticks() -> u32;
     fn pause_ms(ms: i32);
     fn begin_request(path: *const i8, auth: *const i8, extra: *const i8, body: *const i8) -> i32;
+    fn begin_update_check() -> i32;
     fn poll_request(out: *mut *const u8, len: *mut i32) -> i32;
     fn forget_reply();
     fn storage_status() -> i32;
@@ -142,6 +143,9 @@ struct State {
     stream_kbd: bool,
     stream_shift: bool,
     combo_held: bool,
+    update_status: String,
+    update_info: Option<UpdateInfo>,
+    update_checked: bool,
 }
 
 impl Default for State {
@@ -188,6 +192,9 @@ impl Default for State {
             stream_kbd: false,
             stream_shift: false,
             combo_held: false,
+            update_status: String::from("Henüz denetlenmedi"),
+            update_info: None,
+            update_checked: false,
         }
     }
 }
@@ -252,6 +259,18 @@ impl State {
         self.note("Kütüphane eşitleniyor…");
     }
     fn send(&mut self, r: Request) {
+        if r == Request::UpdateCheck {
+            let rc = unsafe { begin_update_check() };
+            if rc < 0 {
+                self.update_status = String::from("Güncelleme denetlenemedi");
+                self.redraw = true;
+                return;
+            }
+            self.update_status = String::from("Denetleniyor…");
+            self.redraw = true;
+            self.worker = Some((self.epoch, r));
+            return;
+        }
         let (path, body, private) = route(r, self.page, &self.code, &self.session);
         let s = &self.session;
         let args = [path.as_str(), if private { &s.auth } else { "" }, if private { &s.extra } else { "" }, &body];
@@ -379,7 +398,7 @@ impl State {
             let status = unsafe { poll_request(&mut data, &mut len) };
             if status < 0 { return; }
             self.worker = None;
-            if epoch == self.epoch {
+            if epoch == self.epoch || r == Request::UpdateCheck {
                 let body = unsafe { slice::from_raw_parts(data, len as usize) };
                 let value = serde_json::from_slice(body).unwrap_or(Value::Null);
                 self.reply(r, status, value);
@@ -402,10 +421,28 @@ impl State {
         {
             self.load(1);
         }
+        if !self.update_checked && self.worker.is_none() && self.queued.is_none() && self.qr.is_none() {
+            self.update_checked = true;
+            self.queued = Some(Request::UpdateCheck);
+        }
         if let Some(next) = self.queued.take() { self.send(next); }
     }
     fn reply(&mut self, r: Request, status: i32, v: Value) {
         self.redraw = true;
+        if r == Request::UpdateCheck {
+            if status == 200 {
+                if let Some(info) = parse_ps4_update(&v, PS4_RELEASE_VER) {
+                    self.update_status = format!("Yeni sürüm: {} — github.com/boysplaydraw/crownsoid/releases", info.tag);
+                    self.update_info = Some(info);
+                } else {
+                    self.update_info = None;
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER})");
+                }
+            } else {
+                self.update_status = String::from("Güncelleme denetlenemedi");
+            }
+            return;
+        }
         if status == 0 { self.note("Bağlantı kurulamadı. Konsolun ağını ve saatini kontrol et."); return; }
         if r == Request::Login && pending(status, &v) { self.note("Telefonundan Boosteroid girişini onayla."); return; }
         if status == 401 && !matches!(r, Request::Login | Request::Renew) && !self.renewed && !self.session.refresh.is_empty() {
@@ -491,7 +528,7 @@ impl State {
                     self.note("Ayrıntılar alınamadı.");
                 }
             }
-            Request::Active | Request::Live => {}
+            Request::Active | Request::Live | Request::UpdateCheck => {}
         }
     }
     fn kbd_row_len(&self) -> usize { if self.kbd_y < 3 { 14 } else { 4 } }
@@ -698,7 +735,7 @@ impl State {
 
             // Yayın ayarları (tab == 3)
             13 if self.tab == 3 => { self.setting_idx = self.setting_idx.saturating_sub(1); }
-            14 if self.tab == 3 => { if self.setting_idx + 1 < 5 { self.setting_idx += 1; } }
+            14 if self.tab == 3 => { if self.setting_idx + 1 < 6 { self.setting_idx += 1; } }
             0 | 15 | 16 if self.tab == 3 => match self.setting_idx {
                 0 => {
                     self.session.res = if self.session.res == 0 { 1 } else { 0 };
@@ -724,6 +761,11 @@ impl State {
                     self.session.hud = if self.session.hud == 0 { 1 } else { 0 };
                     self.saved = save(Some(&self.session));
                     self.note(if self.session.hud != 0 { "Performans göstergesi: Açık" } else { "Performans göstergesi: Kapalı" });
+                }
+                5 => {
+                    if self.worker.is_none() && self.queued.is_none() {
+                        self.queued = Some(Request::UpdateCheck);
+                    }
                 }
                 _ => {}
             },
@@ -1088,6 +1130,17 @@ impl State {
         let sw_y = y4 + 32;
         rbox(sw_x, sw_y, 68, 38, 19, if hud_on { MINT } else { 0x243448 }, 255);
         dot(if hud_on { sw_x + 49 } else { sw_x + 19 }, sw_y + 19, 14, if hud_on { DARK_INK } else { DIM });
+
+        // Row 5: Güncelleme (GitHub)
+        let y5 = y4 + row_h + gap;
+        let s5 = self.setting_idx == 5;
+        let has_upd = self.update_info.is_some();
+        rbox(row_x, y5, row_w, row_h, 16, if s5 { CARD_HI } else { CARD }, 255);
+        rborder(row_x, y5, row_w, row_h, 16, if s5 || has_upd { MINT } else { BORDER }, 255);
+        text(row_x + 34, y5 + 24, 28, true, 600, FG, "Güncelleme (GitHub)");
+        text(row_x + 34, y5 + 60, 20, false, 1080, if has_upd { MINT } else { MUTED }, &self.update_status);
+        text_right(row_x + row_w - 64, y5 + 36, 24, true, if s5 || has_upd { MINT } else { FG }, "Denetle");
+        text_right(row_x + row_w - 30, y5 + 36, 26, true, if s5 { MINT } else { MUTED }, "›");
     }
 
     fn draw_account(&self) {

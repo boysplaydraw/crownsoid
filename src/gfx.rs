@@ -67,6 +67,12 @@ extern "C" {
     pub fn DrawRectangle(x: i32, y: i32, w: i32, h: i32, c: Color);
     pub fn DrawCircle(x: i32, y: i32, r: f32, c: Color);
     pub fn TakeScreenshot(name: *const c_char);
+    pub fn SetClipboardText(text: *const c_char);
+}
+pub fn copy_clipboard(s: &str) {
+    if let Ok(text) = CString::new(s) {
+        unsafe { SetClipboardText(text.as_ptr()) }
+    }
 }
 pub fn panel(r: Rect, c: u32) {
     unsafe { DrawRectangleRounded(r, 0.19, 12, rgb(c)) }

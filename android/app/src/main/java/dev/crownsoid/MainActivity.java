@@ -44,6 +44,12 @@ public final class MainActivity extends Activity {
     private volatile int generation;
     private int tab,settingsTab;
     private String search="",lastError="";
+    private final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();
+    private Updater.ReleaseInfo availableUpdate;
+    private String updateStatus="";
+    private boolean updateChecking,updateDownloading,startupUpdateChecked;
+    private int updateProgress;
+    private java.io.File pendingUpdateFile;
     private Launch.Active activeGame;
     private Button resumeGame;
     private LinearLayout sessionBar;
@@ -707,6 +713,22 @@ public final class MainActivity extends Activity {
         sbP.bottomMargin=dp(6);
         page.addView(sessionBar,sbP);
         updateResume();
+        if(!startupUpdateChecked){
+            startupUpdateChecked=true;
+            if(prefs.getBoolean("auto_update",true))checkForUpdates(true);
+        }
+        if(availableUpdate!=null){
+            LinearLayout updBar=row();
+            updBar.setBackground(box(MINT_BG,MINT,12));
+            updBar.setPadding(dp(10),dp(6),dp(8),dp(6));
+            TextView updTxt=text("Yeni sürüm hazır: "+availableUpdate.tag,13,MINT);
+            updTxt.setTypeface(Typeface.DEFAULT_BOLD);
+            updBar.addView(updTxt,new LinearLayout.LayoutParams(0,-2,1));
+            updBar.addView(primaryButton("Güncelle",()->{settingsTab=3;settings();}),new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout.LayoutParams ubp=new LinearLayout.LayoutParams(-1,-2);
+            ubp.bottomMargin=dp(6);
+            page.addView(updBar,ubp);
+        }
         LinearLayout searchBar=row();
         searchBar.setBackground(box(CARD,BORDER,10));
         searchBar.setPadding(dp(8),dp(2),dp(4),dp(2));
@@ -1338,7 +1360,12 @@ public final class MainActivity extends Activity {
             prefs.getBoolean("compact_list",false),
             (v,on)->prefs.edit().putBoolean("compact_list",on).apply()),cardMargin());
 
-        // 7. Veri ve tercihler
+        // 7. Otomatik güncelleme denetimi
+        panel.addView(toggleCard("Otomatik güncelleme denetimi","Açılışta GitHub üzerinden yeni sürüm kontrol edilir.",
+            prefs.getBoolean("auto_update",true),
+            (v,on)->prefs.edit().putBoolean("auto_update",on).apply()),cardMargin());
+
+        // 8. Veri ve tercihler
         LinearLayout dataCard=settingCard("Veri ve tercihler");
         LinearLayout dataRow=row();
         cell(dataRow,button("Kapak önbelleğini temizle",()->{
@@ -1422,6 +1449,40 @@ public final class MainActivity extends Activity {
         brandCard.addView(desc);
         panel.addView(brandCard,cardMargin());
 
+        // Güncelleme (GitHub)
+        LinearLayout updCard=settingCard("Güncelleme (GitHub)");
+        String stMsg;
+        if(updateDownloading)stMsg="İndiriliyor… %"+updateProgress;
+        else if(updateChecking)stMsg="GitHub üzerinden güncelleme denetleniyor…";
+        else if(!updateStatus.isEmpty())stMsg=updateStatus;
+        else if(availableUpdate!=null)stMsg="Yeni sürüm hazır: "+availableUpdate.tag;
+        else stMsg="Mevcut sürüm: v"+appVersionName();
+        int stColor=availableUpdate!=null || updateDownloading?MINT:SOFT;
+        TextView updStatusView=text(stMsg,13,stColor);
+        updStatusView.setPadding(dp(2),0,dp(2),dp(6));
+        updCard.addView(updStatusView);
+        if(updateDownloading){
+            ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+            bar.setMax(100);bar.setProgress(updateProgress);
+            bar.getProgressDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+            LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(8));
+            bp.bottomMargin=dp(8);
+            updCard.addView(bar,bp);
+        }
+        LinearLayout updActions=row();
+        if(availableUpdate!=null){
+            Updater.ReleaseInfo rel=availableUpdate;
+            cell(updActions,primaryButton(updateDownloading?"İndiriliyor…":"İndir ve kur",()->{
+                if(!updateDownloading)startApkUpdate(rel);
+            }));
+            cell(updActions,button("Sürüm sayfası",()->openUrl(rel.htmlUrl)));
+        }
+        cell(updActions,button(updateChecking?"Denetleniyor…":"Güncellemeleri denetle",()->{
+            if(!updateChecking && !updateDownloading)checkForUpdates(false);
+        }));
+        updCard.addView(updActions);
+        panel.addView(updCard,cardMargin());
+
         LinearLayout linksCard=settingCard("Bağlantılar");
         LinearLayout linksRow=row();
         cell(linksRow,button("GitHub Deposu",()->openUrl(REPO_URL)));
@@ -1441,6 +1502,87 @@ public final class MainActivity extends Activity {
         compText.setPadding(dp(2),0,dp(2),0);
         compCard.addView(compText);
         panel.addView(compCard,cardMargin());
+    }
+    private void checkForUpdates(boolean silent){
+        if(updateChecking || updateDownloading)return;
+        updateChecking=true;
+        if(!silent)updateStatus="GitHub üzerinden güncelleme denetleniyor…";
+        if(!silent && "settings".equals(screen) && settingsTab==3)settings();
+        String ver=appVersionName();
+        updateExecutor.execute(()->{
+            try{
+                Updater.ReleaseInfo found=Updater.check(ver);
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    updateChecking=false;
+                    availableUpdate=found;
+                    updateStatus=found!=null?"Yeni sürüm hazır: "+found.tag:"Güncel sürümdesiniz (v"+ver+")";
+                    if("settings".equals(screen) && settingsTab==3)settings();
+                    else if("library".equals(screen) && found!=null)library(false);
+                });
+            }catch(Exception e){
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    updateChecking=false;
+                    if(!silent)updateStatus="Güncelleme denetlenemedi ("+e.getClass().getSimpleName()+")";
+                    if(!silent && "settings".equals(screen) && settingsTab==3)settings();
+                });
+            }
+        });
+    }
+    private void startApkUpdate(Updater.ReleaseInfo info){
+        if(updateDownloading || info==null)return;
+        updateDownloading=true;updateProgress=0;updateStatus="İndiriliyor… %0";
+        if("settings".equals(screen) && settingsTab==3)settings();
+        String ver=appVersionName();
+        updateExecutor.execute(()->{
+            try{
+                java.io.File apk=Updater.download(getApplicationContext(),info,ver,pct->ui.post(()->{
+                    if(isDestroyed() || pct==updateProgress)return;
+                    updateProgress=pct;
+                    if("settings".equals(screen) && settingsTab==3 && pct%5==0)settings();
+                }));
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    updateDownloading=false;
+                    updateProgress=100;
+                    pendingUpdateFile=apk;
+                    updateStatus="İndirme tamamlandı. Kurulum açılıyor…";
+                    if("settings".equals(screen) && settingsTab==3)settings();
+                    installDownloadedApk(apk,info);
+                });
+            }catch(Exception e){
+                ui.post(()->{
+                    if(isDestroyed())return;
+                    updateDownloading=false;
+                    updateStatus="İndirme başarısız: "+(e.getMessage()!=null?e.getMessage():e.getClass().getSimpleName());
+                    if("settings".equals(screen) && settingsTab==3)settings();
+                });
+            }
+        });
+    }
+    private void installDownloadedApk(java.io.File apk,Updater.ReleaseInfo info){
+        if(apk==null || !apk.isFile())return;
+        if(!getPackageManager().canRequestPackageInstalls()){
+            Toast.makeText(this,"APK kurulumu için bilinmeyen kaynak izni ver.",Toast.LENGTH_LONG).show();
+            try{
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:"+getPackageName())));
+            }catch(ActivityNotFoundException | SecurityException e){
+                openUrl(info.htmlUrl);
+            }
+            return;
+        }
+        try{
+            Intent install=new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(ApkFileProvider.updateUri(this),"application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(install);
+            pendingUpdateFile=null;
+        }catch(ActivityNotFoundException | SecurityException e){
+            Toast.makeText(this,"Kurulum açılamadı, tarayıcıdan indir.",Toast.LENGTH_SHORT).show();
+            openUrl(info.htmlUrl);
+        }
     }
 
     private ScrollView loading;
@@ -2004,6 +2146,9 @@ public final class MainActivity extends Activity {
         super.onStart();
         boolean returning=isStopped;
         isStopped=false;
+        if(returning && pendingUpdateFile!=null && availableUpdate!=null && getPackageManager().canRequestPackageInstalls()){
+            installDownloadedApk(pendingUpdateFile,availableUpdate);
+        }
         if(returning && "library".equals(screen))refreshActive(generation);
     }
     @Override protected void onStop(){
@@ -2021,6 +2166,7 @@ public final class MainActivity extends Activity {
         else if(task!=null)task.cancel(true);
         ui.removeCallbacksAndMessages(null);
         network.shutdown();
+        updateExecutor.shutdownNow();
         closeSignIn();
         super.onDestroy();
     }

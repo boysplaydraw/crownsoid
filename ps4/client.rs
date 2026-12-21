@@ -155,8 +155,49 @@ fn game(v:&Value)->Option<Game>{
     Some(Game{id,title:title.chars().take(150).collect(),store:store.chars().take(40).collect(),
         description:description.chars().take(900).collect()})
 }
+const PS4_RELEASE_VER:&str="0.1.13";
+#[derive(Clone,Debug,PartialEq)]
+struct UpdateInfo {tag:String,url:String}
+fn parse_ver_triplet(raw:&str)->Option<(u32,u32,u32)>{
+    let t=raw.trim();
+    let s=t.strip_prefix('v').or_else(||t.strip_prefix('V')).unwrap_or(t);
+    if s.contains('-'){return None}
+    let mut parts=s.split('.');
+    let major=parts.next()?.parse::<u32>().ok()?;
+    let minor=parts.next()?.parse::<u32>().ok()?;
+    let patch=match parts.next(){Some(p)=>p.parse::<u32>().ok()?,None=>0};
+    if parts.next().is_some(){return None}
+    Some((major,minor,patch))
+}
+fn is_newer_ps4(current:&str,candidate:&str)->bool{
+    match (parse_ver_triplet(current),parse_ver_triplet(candidate)){
+        (Some(c),Some(n))=>n>c,
+        _=>false,
+    }
+}
+fn parse_ps4_update(v:&Value,current:&str)->Option<UpdateInfo>{
+    let list=v.as_array()?;
+    let mut best:Option<((u32,u32,u32),UpdateInfo)>=None;
+    for entry in list{
+        if entry.get("draft").and_then(Value::as_bool)==Some(true)
+            || entry.get("prerelease").and_then(Value::as_bool)==Some(true){continue}
+        let tag=field(entry,&["tag_name"]);
+        let Some(ver)=parse_ver_triplet(tag) else {continue};
+        if !is_newer_ps4(current,tag){continue}
+        let has_pkg=entry.get("assets").and_then(Value::as_array).is_some_and(|assets|{
+            assets.iter().any(|a|field(a,&["name"]).to_ascii_lowercase().ends_with(".pkg"))
+        });
+        if !has_pkg{continue}
+        let url=field(entry,&["html_url"]);
+        if !url.starts_with("https://github.com/boysplaydraw/crownsoid"){continue}
+        if best.as_ref().is_none_or(|(bv,_)|ver>*bv){
+            best=Some((ver,UpdateInfo{tag:tag.into(),url:url.into()}));
+        }
+    }
+    best.map(|(_,info)|info)
+}
 #[derive(Clone,Copy,PartialEq,Debug)]
-enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live}
+enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,UpdateCheck}
 fn pending(status:i32,body:&Value)->bool{
     matches!(status,202|204) || (status==401 && num(body,&["error_code"])==940199 && num(body,&["error_number"])==10000119)
 }
@@ -170,6 +211,7 @@ fn route(r:Request,page:usize,code:&str,s:&Session)->(String,String,bool){
         Request::Info(id)=>(format!("{APPS}/{id}"),String::new(),true),
         Request::Page(0)=>(format!("{APPS}/installed?page={page}&paginate={LIMIT}"),String::new(),true),
         Request::Page(id)=>(format!("{APPS}?collection={id}&page={page}&paginate={LIMIT}"),String::new(),true),
+        Request::UpdateCheck=>(String::new(),String::new(),false),
     }
 }
 

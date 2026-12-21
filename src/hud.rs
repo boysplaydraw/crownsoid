@@ -92,7 +92,7 @@ impl Hud {
             prev = Some(p);
         }
     }
-    pub fn draw(&self, t: &Theme, screen_width: f32, screen_height: f32) {
+    pub fn draw(&self, t: &Theme, screen_width: f32, screen_height: f32, pos: usize, size_idx: usize) {
         let now = Instant::now();
         let stalled = self
             .last
@@ -101,13 +101,29 @@ impl Hud {
             self.updated
                 .is_some_and(|v| now.duration_since(v).as_secs_f32() < 2.5)
         });
-        let scale = (screen_width / 1120.)
+        let mult = match size_idx {
+            0 => 0.85,
+            2 => 1.18,
+            _ => 1.0,
+        };
+        let scale = ((screen_width / 1120.)
             .min(screen_height / 700.)
             .sqrt()
-            .clamp(0.87, 1.6);
+            .clamp(0.87, 1.6)
+            * mult)
+            .clamp(0.75, 1.85);
+        let pad = 14. * scale;
+        let ox = match pos {
+            1 | 3 => (screen_width - W * scale - pad).max(8.),
+            _ => pad.max(8.),
+        };
+        let oy = match pos {
+            2 | 3 => (screen_height - H * scale - pad).max(8.),
+            _ => pad.max(8.),
+        };
         let f = t.regular;
         unsafe {
-            BeginMode2D(Camera(V(14. * scale, 14. * scale), V(0., 0.), 0., scale));
+            BeginMode2D(Camera(V(ox, oy), V(0., 0.), 0., scale));
             DrawRectangleRounded(
                 Rect(-1., -1., W + 2., H + 2.),
                 0.09,

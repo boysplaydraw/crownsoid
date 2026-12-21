@@ -121,6 +121,9 @@ pub struct Player {
     h: i32,
     hud: hud::Hud,
     overlay: bool,
+    scale_fill: bool,
+    hud_pos: usize,
+    hud_size: usize,
     sound: Option<AudioStream>,
     audio: Receiver<Vec<f32>>,
     samples: VecDeque<f32>,
@@ -134,7 +137,17 @@ pub struct Player {
     axes: [i32; 6],
 }
 impl Player {
-    pub fn start(id: u64, session: Session, prefs: [usize; 4], mbps: u8, overlay: bool) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        id: u64,
+        session: Session,
+        prefs: [usize; 4],
+        mbps: u8,
+        overlay: bool,
+        scale_fill: bool,
+        hud_pos: usize,
+        hud_size: usize,
+    ) -> Self {
         let (tx, events) = mpsc::channel();
         let (input, rx) = mpsc::sync_channel(512);
         let (audio_tx, audio) = mpsc::sync_channel(8);
@@ -176,6 +189,9 @@ impl Player {
             h: 0,
             hud: hud::Hud::default(),
             overlay,
+            scale_fill,
+            hud_pos,
+            hud_size,
             sound: None,
             audio,
             samples: VecDeque::new(),
@@ -527,7 +543,11 @@ impl Player {
         BeginDrawing();
         ClearBackground(rgb(BG));
         if display {
-            let scale = (w / self.w as f32).min(h / self.h as f32);
+            let scale = if self.scale_fill {
+                (w / self.w as f32).max(h / self.h as f32)
+            } else {
+                (w / self.w as f32).min(h / self.h as f32)
+            };
             let (x, y) = (self.w as f32 * scale, self.h as f32 * scale);
             let rect = Rect((w - x) / 2., (h - y) / 2., x, y);
             DrawTexturePro(
@@ -542,7 +562,7 @@ impl Player {
                 self.controls(rect)
             }
             if self.overlay {
-                self.hud.draw(theme, w, h);
+                self.hud.draw(theme, w, h, self.hud_pos, self.hud_size);
             }
             if self.menu {
                 self.session_menu(theme, w, h);

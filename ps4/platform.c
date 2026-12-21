@@ -77,7 +77,7 @@ static int network_init(void) {
 static struct {
     char url[1024], authorization[16384], extra[16384], body[32768];
     unsigned char data[MAX_REPLY];
-    int code,len;
+    int code,len,github;
     SDL_atomic_t busy,done,stop;
     SDL_Thread *thread;
 } job;
@@ -86,7 +86,8 @@ static void run_ui_http_once(void) {
     int t=-1,c=-1,r=-1,code=0;
     job.code=job.len=0;
     if(http<0)goto finish;
-    t=sceHttpCreateTemplate(http,"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)",ORBIS_HTTP_VERSION_1_1,0);
+    const char *ua=job.github?"Crownsoid-PS4/0.1.13":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
+    t=sceHttpCreateTemplate(http,ua,ORBIS_HTTP_VERSION_1_1,0);
     if(t<0)goto finish;
     // Keep system TLS verification enabled, and never forward account headers.
     if(sceHttpSetAutoRedirect(t,0)<0)goto finish;
@@ -96,20 +97,25 @@ static void run_ui_http_once(void) {
     sceHttpSetSendTimeOut(t,10000000);
     c=sceHttpCreateConnectionWithURL(t,job.url,0);
     if(c<0)goto finish;
-    size_t n=strlen(job.body);
+    size_t n=job.github?0:strlen(job.body);
     r=sceHttpCreateRequestWithURL(c,n?ORBIS_METHOD_POST:ORBIS_METHOD_GET,job.url,n);
     if(r<0)goto finish;
     #define HEADER(k,v) do{if(sceHttpAddRequestHeader(r,k,v,0)<0)goto finish;}while(0)
-    HEADER("Accept","application/json");
-    HEADER("Accept-Encoding","identity");
-    HEADER("Content-Type","application/json");
-    HEADER("Origin","https://cloud.boosteroid.com");
-    HEADER("Device-Name","Crownsoid PS4");
-    HEADER("Device-Uniq-Id","");
-    HEADER("Nonce","0");
-    HEADER("Cookie","boosteroid_entrypoint_source=1;boosteroid_entrypoint_page=1");
-    if(job.authorization[0]) HEADER("Authorization",job.authorization);
-    if(job.extra[0]) HEADER("Authorization-Data",job.extra);
+    if(job.github){
+        HEADER("Accept","application/vnd.github+json");
+        HEADER("Accept-Encoding","identity");
+    }else{
+        HEADER("Accept","application/json");
+        HEADER("Accept-Encoding","identity");
+        HEADER("Content-Type","application/json");
+        HEADER("Origin","https://cloud.boosteroid.com");
+        HEADER("Device-Name","Crownsoid PS4");
+        HEADER("Device-Uniq-Id","");
+        HEADER("Nonce","0");
+        HEADER("Cookie","boosteroid_entrypoint_source=1;boosteroid_entrypoint_page=1");
+        if(job.authorization[0]) HEADER("Authorization",job.authorization);
+        if(job.extra[0]) HEADER("Authorization-Data",job.extra);
+    }
     if(sceHttpSendRequest(r,n?job.body:NULL,n)<0 || sceHttpGetStatusCode(r,&code)<0)goto finish;
     for(;;){
         if(job.len==MAX_REPLY)goto finish;
@@ -123,6 +129,7 @@ finish:
     if(r>=0)sceHttpDeleteRequest(r);
     if(c>=0)sceHttpDeleteConnection(c);
     if(t>=0)sceHttpDeleteTemplate(t);
+    job.github=0;
     memset(job.authorization,0,sizeof job.authorization);
     memset(job.extra,0,sizeof job.extra);
     memset(job.body,0,sizeof job.body);
@@ -158,6 +165,27 @@ int begin_request(const char *path,const char *auth,const char *extra,const char
     strcpy(job.authorization,auth);
     strcpy(job.extra,extra);
     strcpy(job.body,body);
+    job.github=0;
+    job.code=job.len=0;
+    SDL_AtomicSet(&job.done,0);
+    SDL_AtomicSet(&job.busy,1);
+    return 0;
+}
+
+int begin_update_check(void) {
+    if(http<0)return -1;
+    if(SDL_AtomicGet(&job.busy) || SDL_AtomicGet(&job.done))return -2;
+    if(!job.thread){
+        SDL_AtomicSet(&job.stop,0);
+        job.thread=SDL_CreateThreadWithStackSize(worker_loop,"crown-http",512*1024,NULL);
+        if(!job.thread)job.thread=SDL_CreateThread(worker_loop,"crown-http",NULL);
+        if(!job.thread)return -5;
+    }
+    snprintf(job.url,sizeof job.url,"https://api.github.com/repos/boysplaydraw/crownsoid/releases?per_page=10");
+    job.authorization[0]=0;
+    job.extra[0]=0;
+    job.body[0]=0;
+    job.github=1;
     job.code=job.len=0;
     SDL_AtomicSet(&job.done,0);
     SDL_AtomicSet(&job.busy,1);

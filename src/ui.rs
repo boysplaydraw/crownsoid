@@ -212,10 +212,29 @@ fn nav(a: &App, t: &Theme, b: &[Button]) {
     line(31., 612., 205., 612., 1., EDGE);
     for (i, Button(r, s, action, on)) in b.iter().enumerate() {
         let utility = matches!(action, Action::Full | Action::Quit);
-        if i >= TABS.len() && !utility {
+        let update_pill = matches!(action, Action::OpenUpdateTab);
+        if i >= TABS.len() && !utility && !update_pill {
             continue;
         }
         let focus = a.focus == i;
+        if update_pill {
+            bordered(
+                *r,
+                10.,
+                if focus { 0x1b4b44 } else { ACCENT_BG },
+                MINT,
+                if focus { 2. } else { 1.2 },
+            );
+            label(
+                t.bold,
+                &fit(t.bold, s, 14.5, r.2 - 20.),
+                r.0 + 12.,
+                r.1 + (r.3 - 15.) / 2.,
+                14.5,
+                MINT,
+            );
+            continue;
+        }
         if *on {
             bordered(
                 *r,
@@ -260,11 +279,11 @@ fn heading(a: &App, t: &Theme) {
         LIBRARY => "Boosteroid oyun kataloğu",
         MY => "Hesabına eklediğin oyunlar",
         INSTALL => "Install & Play",
-        SETTINGS => "Tercihler bu cihazda saklanır ve sonraki yayında uygulanır.",
+        SETTINGS => "Yayın, arayüz, hata bildirimi ve otomatik güncelleme tercihleri.",
         _ => "",
     };
     label(t.bold, TABS[a.page], 292., 43., 38., WHITE);
-    label(t.regular, desc, 293., 101., 18., DIM);
+    label(t.regular, desc, 293., 96., 17., DIM);
 }
 fn hero(a: &App, t: &Theme) {
     let auth = a.page == ACCOUNT;
@@ -406,15 +425,46 @@ fn hero(a: &App, t: &Theme) {
         }
     }
 }
+fn draw_switch(t: &Theme, r: Rect, label_text: &str, enabled: bool) {
+    let Rect(x, y, w, h) = r;
+    label(t.bold, label_text, x + 23., y + (h - 20.) / 2., 19., WHITE);
+    let status = if enabled { "Açık" } else { "Kapalı" };
+    label(
+        t.regular,
+        status,
+        x + w - 90. - width(t.regular, status, 17.),
+        y + (h - 17.) / 2.,
+        17.,
+        SUB,
+    );
+    let sx = x + w - 70.;
+    let sy = y + (h - 24.) / 2.;
+    surface(
+        Rect(sx, sy, 46., 24.),
+        12.,
+        if enabled { MINT } else { 0x445064 },
+    );
+    unsafe {
+        DrawCircle(
+            (sx + if enabled { 34. } else { 12. }) as i32,
+            (sy + 12.) as i32,
+            9.,
+            rgb(if enabled { BG } else { WHITE }),
+        )
+    }
+}
 fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
     let Button(r, s, act, on) = button;
     let Rect(x, y, w, h) = *r;
     let focus = index == a.focus;
-    let primary =
-        matches!(act, Action::SignIn | Action::Page(MY)) || matches!(act, Action::Login) && *on;
+    let primary = matches!(
+        act,
+        Action::SignIn | Action::Page(MY) | Action::ReportBug | Action::InstallUpdate
+    ) || matches!(act, Action::Login) && *on;
     #[cfg(windows)]
     let primary = primary || matches!(act, Action::Play);
-    let destructive = matches!(act, Action::Login) && a.account.connected();
+    let destructive = matches!(act, Action::ResetSettings)
+        || matches!(act, Action::Login) && a.account.connected();
     let color = if primary {
         0x081420
     } else if destructive {
@@ -496,44 +546,29 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
         return;
     }
     if matches!(act, Action::Overlay) {
-        label(t.bold, s, x + 23., y + 16., 20., WHITE);
-        let status = if a.perf.enabled { "Açık" } else { "Kapalı" };
-        label(
-            t.regular,
-            status,
-            x + w - 90. - width(t.regular, status, 18.),
-            y + 17.,
-            18.,
-            SUB,
-        );
-        let sx = x + w - 70.;
-        surface(
-            Rect(sx, y + 16., 46., 24.),
-            12.,
-            if a.perf.enabled { MINT } else { 0x445064 },
-        );
-        unsafe {
-            DrawCircle(
-                (sx + if a.perf.enabled { 34. } else { 12. }) as i32,
-                (y + 28.) as i32,
-                9.,
-                rgb(if a.perf.enabled { BG } else { WHITE }),
-            )
-        }
+        draw_switch(t, *r, s, a.perf.enabled);
+        return;
+    }
+    if matches!(act, Action::AutoUpdate) {
+        draw_switch(t, *r, s, a.auto_update);
+        return;
+    }
+    if matches!(act, Action::CompactCards) {
+        draw_switch(t, *r, s, a.compact_cards);
         return;
     }
     if let Action::Opt(i) = *act {
-        label(t.bold, s, x + 23., y + 16., 20., WHITE);
+        label(t.bold, s, x + 23., y + (h - 19.) / 2., 19., WHITE);
         let value = OPTIONS[i][a.prefs[i]];
         label(
             t.regular,
             value,
-            x + w - 65. - width(t.regular, value, 19.),
-            y + 17.,
-            19.,
+            x + w - 58. - width(t.regular, value, 17.5),
+            y + (h - 17.5) / 2.,
+            17.5,
             SUB,
         );
-        icon(NEXT, x + w - 40., y + 18., DIM);
+        icon(NEXT, x + w - 36., y + (h - 20.) / 2., DIM);
         return;
     }
     let sym = match act {
@@ -542,14 +577,14 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
         Action::BrowserLogin => Some(EXTERNAL),
         Action::SignIn => Some(QR),
         Action::Page(MY) => Some(MY),
-        Action::Refresh => Some(REFRESH),
+        Action::Refresh | Action::CheckUpdate => Some(REFRESH),
         Action::Scroll(i) => Some(if *i < 0 { BACK } else { NEXT }),
         _ => None,
     };
-    let font = if primary { t.bold } else { t.regular };
+    let font = if primary || *on { t.bold } else { t.regular };
     let extra = if sym.is_some() { 31. } else { 0. };
-    let original = if h > 48. { 19. } else { 17. };
-    let size = original * ((w - 27. - extra) / width(font, s, original).max(1.)).min(1.);
+    let original = if h > 48. { 18. } else if h >= 38. { 16. } else { 15.5 };
+    let size = original * ((w - 22. - extra) / width(font, s, original).max(1.)).min(1.);
     let mut tx = x + (w - width(font, s, size) - extra) / 2.;
     if let Some(code) = sym {
         icon(code, tx, y + h / 2. - 10., color);
@@ -557,30 +592,166 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
     }
     label(font, s, tx, y + (h - size) / 2. - 1., size, color);
 }
+fn draw_settings_panels(a: &App, t: &Theme) {
+    match a.settings_tab {
+        0 => {
+            bordered(Rect(292., 236., 776., 50.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Kare hızı", 315., 251., 19., WHITE);
+            bordered(Rect(292., 356., 776., 50.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Görüntü ölçekleme", 315., 371., 19., WHITE);
+        }
+        1 => {
+            bordered(Rect(292., 234., 776., 48.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Gösterge konumu", 315., 248., 19., WHITE);
+            bordered(Rect(292., 292., 776., 48.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Gösterge boyutu", 315., 306., 19., WHITE);
+        }
+        2 => {
+            bordered(Rect(292., 176., 776., 84.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Hata bildirimi", 314., 190., 19., WHITE);
+            label(
+                t.regular,
+                "Aşağıdaki cihaz ve yayın bilgilerini GitHub üzerinden paylaşabilirsin.",
+                314.,
+                216.,
+                16.,
+                SUB,
+            );
+            label(
+                t.regular,
+                "Hesap bilgilerin, şifren ve oturum anahtarların dahil edilmez.",
+                314.,
+                236.,
+                15.,
+                MUTED,
+            );
+            bordered(Rect(292., 274., 776., 224.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Tanı bilgileri önizlemesi", 314., 288., 17., MINT);
+            let report = a.diagnostic_report();
+            let mut ry = 316.;
+            for line_text in report.lines().take(9) {
+                label(
+                    t.regular,
+                    &fit(t.regular, line_text, 15., 730.),
+                    314.,
+                    ry,
+                    15.,
+                    SUB,
+                );
+                ry += 20.;
+            }
+        }
+        _ => {
+            // Brand card
+            bordered(Rect(292., 176., 776., 116.), 12., CARD, BORDER, 1.);
+            unsafe {
+                for (p1, p2, p3) in [
+                    (V(316., 202.), V(320., 221.), V(334., 215.)),
+                    (V(334., 198.), V(320., 221.), V(348., 221.)),
+                    (V(352., 202.), V(334., 215.), V(348., 221.)),
+                ] {
+                    DrawTriangle(p1, p2, p3, rgb(MINT))
+                }
+            }
+            surface(Rect(321., 224., 26., 3.), 1.5, MINT);
+            label(t.bold, "Crownsoid", 364., 194., 26., WHITE);
+            let vtext = format!("v{VERSION}");
+            let vw = width(t.bold, &vtext, 14.) + 18.;
+            bordered(Rect(500., 198., vw, 24.), 6., ACCENT_BG, 0x1f5950, 1.);
+            label(t.bold, &vtext, 509., 203., 14., MINT);
+            label(
+                t.regular,
+                "Boosteroid bulut oyun hizmeti için açık kaynaklı yerel masaüstü istemcisi.",
+                314.,
+                238.,
+                16.,
+                SUB,
+            );
+            label(
+                t.regular,
+                &format!(
+                    "Sistem: {} ({})   •   Raylib 5.5   •   MIT Lisansı",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+                314.,
+                262.,
+                14.5,
+                MUTED,
+            );
+
+            // Auto-update card
+            bordered(Rect(292., 306., 776., 172.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Otomatik Güncelleme (GitHub)", 314., 324., 19., WHITE);
+            let st_text = a.updater.status_text();
+            let st_color = match a.updater.state {
+                update::UpdateState::Available(_)
+                | update::UpdateState::Downloading(_)
+                | update::UpdateState::Installing(_) => MINT,
+                update::UpdateState::Error(_) => 0xffbd88,
+                _ => SUB,
+            };
+            unsafe { DrawCircle(320, 367, 4., rgb(st_color)) }
+            label(
+                t.regular,
+                &fit(t.regular, &st_text, 16.5, 710.),
+                332.,
+                358.,
+                16.5,
+                st_color,
+            );
+            if let Some(info) = a.updater.available() {
+                let detail = if info.asset_name.is_empty() {
+                    format!("Sürüm sayfası: {}", info.html_url)
+                } else {
+                    format!(
+                        "Dosya: {}  ({:.1} MB)",
+                        info.asset_name,
+                        info.size as f64 / (1024. * 1024.)
+                    )
+                };
+                label(
+                    t.regular,
+                    &fit(t.regular, &detail, 14.5, 728.),
+                    314.,
+                    384.,
+                    14.5,
+                    MUTED,
+                );
+            } else {
+                label(
+                    t.regular,
+                    "github.com/boysplaydraw/crownsoid/releases üzerinden yeni sürümler kontrol edilir.",
+                    314.,
+                    384.,
+                    14.5,
+                    MUTED,
+                );
+            }
+        }
+    }
+}
 pub fn paint(a: &App, b: &[Button], t: &Theme) {
     nav(a, t, b);
     if a.page == ACCOUNT || (a.page <= INSTALL && !a.account.connected()) {
         hero(a, t)
+    } else if a.account.details.is_some() {
+        details(a, t)
     } else {
-        if a.account.details.is_some() {
-            details(a, t)
-        } else {
-            heading(a, t);
-            if a.page <= INSTALL {
-                paint_library(a, t)
-            }
+        heading(a, t);
+        if a.page <= INSTALL {
+            paint_library(a, t)
         }
     }
     if a.page == SETTINGS {
-        bordered(Rect(292., 210., 776., 56.), 10., CARD, BORDER, 1.);
-        label(t.bold, "Kare hızı", 315., 226., 20., WHITE);
+        draw_settings_panels(a, t);
     }
     for (i, button) in b.iter().enumerate().skip(CONTENT) {
-        if !matches!(button.2, Action::Quit | Action::Info(_)) {
+        if !matches!(button.2, Action::Quit | Action::Info(_) | Action::OpenUpdateTab) {
             action_button(a, t, i, button)
         }
     }
-    label(t.regular, &a.msg, 292., 580., 17., MINT);
+    label(t.regular, &a.msg, 292., 580., 16.5, MINT);
     if let Some(error) = a.account.storage_error {
         label(t.regular, error, 292., 598., 16., 0xffc986)
     }
@@ -592,14 +763,21 @@ pub fn paint(a: &App, b: &[Button], t: &Theme) {
         };
         let target = format!("Hedef {} Mbps", a.bitrate.0);
         let w = width(t.regular, &frames, 17.) + width(t.bold, &target, 17.) + 150.;
-        let x = 1078. - w;
-        bordered(Rect(x, 36., w, 40.), 10., 0x0f1824, BORDER, 1.);
-        unsafe { DrawCircle((x + 17.) as i32, 56, 3.8, rgb(MINT)) }
-        label(t.bold, "Arayüz", x + 28., 46., 17., MINT);
-        label(t.regular, &frames, x + 98., 46., 17., WHITE);
-        let right = 1062. - width(t.bold, &target, 17.);
-        line(right - 16., 46., right - 16., 66., 1., BORDER);
-        label(t.bold, &target, right, 46., 17., SUB);
+        let x = match a.hud_pos {
+            0 | 2 => 252.,
+            _ => 1078. - w,
+        };
+        let y = match a.hud_pos {
+            2 | 3 => 572.,
+            _ => 36.,
+        };
+        bordered(Rect(x, y, w, 40.), 10., 0x0f1824, BORDER, 1.);
+        unsafe { DrawCircle((x + 17.) as i32, (y + 20.) as i32, 3.8, rgb(MINT)) }
+        label(t.bold, "Arayüz", x + 28., y + 10., 17., MINT);
+        label(t.regular, &frames, x + 98., y + 10., 17., WHITE);
+        let right = x + w - 16. - width(t.bold, &target, 17.);
+        line(right - 16., y + 10., right - 16., y + 30., 1., BORDER);
+        label(t.bold, &target, right, y + 10., 17., SUB);
     }
 }
 

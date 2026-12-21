@@ -432,4 +432,43 @@ public class ProtocolTest {
         assertTrue(url.contains("body=Sat%C4%B1r%201%0ASat%C4%B1r%202%20%26%20test"));
         assertFalse(url.contains(" "));
     }
+    @Test public void updaterParsesAndComparesVersions(){
+        assertArrayEquals(new int[]{0,1,13,10},Updater.parseVersion("v0.1.13-android.10"));
+        assertArrayEquals(new int[]{0,1,14,0},Updater.parseVersion("0.1.14"));
+        assertNull(Updater.parseVersion("v0.1.14-beta.1"));
+        assertTrue(Updater.isNewer("0.1.13-android.10","v0.1.13-android.11"));
+        assertTrue(Updater.isNewer("0.1.13-android.10","v0.1.14"));
+        assertFalse(Updater.isNewer("0.1.13-android.10","v0.1.13-android.10"));
+        assertFalse(Updater.isNewer("0.1.13-android.10","v0.1.13"));
+    }
+    @Test public void updaterValidatesUrlsAndSelectsApkRelease(){
+        assertTrue(Updater.isAllowedDownloadUrl("https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Android.apk"));
+        assertTrue(Updater.isAllowedDownloadUrl("https://objects.githubusercontent.com/abc/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("http://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("https://evil.example/Android.apk"));
+        assertFalse(Updater.isAllowedDownloadUrl("https://github.com@evil.example/Android.apk"));
+
+        JSONArray releases=new JSONArray()
+            .put(obj("tag_name","v0.1.15","draft",true,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.15",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",100L,
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.15/Android.apk"))))
+            .put(obj("tag_name","v0.1.14","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.14",
+                "assets",new JSONArray().put(obj("name","Crownsoid-Setup.exe","size",100L,
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Crownsoid-Setup.exe"))))
+            .put(obj("tag_name","v0.1.13-android.11","name","Android 11","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.13-android.11",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",52570115L,
+                    "digest","sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.13-android.11/Android.apk"))));
+        Updater.ReleaseInfo picked=Updater.selectRelease(releases,"0.1.13-android.10");
+        assertNotNull(picked);
+        assertEquals("v0.1.13-android.11",picked.tag);
+        assertEquals("Android.apk",picked.assetName);
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",picked.sha256);
+        assertNull(Updater.selectRelease(releases,"0.1.13-android.11"));
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            Updater.sha256Hex("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
 }
