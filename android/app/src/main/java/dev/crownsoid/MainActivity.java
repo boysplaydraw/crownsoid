@@ -1061,14 +1061,14 @@ public final class MainActivity extends Activity {
     private String appVersionName(){
         try{
             String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-            return v!=null && !v.isEmpty()?v:"0.1.13-android.9";
-        }catch(Exception e){return "0.1.13-android.9";}
+            return v!=null && !v.isEmpty()?v:"0.1.13-android.10";
+        }catch(Exception e){return "0.1.13-android.10";}
     }
     private int appVersionCode(){
         try{
             android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
             return (int)info.getLongVersionCode();
-        }catch(Exception e){return 9;}
+        }catch(Exception e){return 10;}
     }
     private String currentDiagnostics(String userNote){
         int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
