@@ -30,15 +30,20 @@ public final class MainActivity extends Activity {
         BORDER=0xff223044, DIVIDER=0xff1b2636, INK=0xfff2f6ff, SOFT=0xff9ab0c9, MUTED=0xff647892,
         MINT=0xff65efd1, MINT_BG=0xff12332e, DARK_INK=0xff081420, WARN=0xffffce6c, BLUE=0xff62b0ff,
         DANGER_BG=0xff381a1e, DANGER_FG=0xffff9b93;
-    private static final int[] WIDTH={1280,1920,2560,3840},HEIGHT={720,1080,1440,2160},FPS={30,60,90,120},AUDIO_PCT={100,150,200,300};
-    private static final String[] CODECS={"H264","AV1","H265"},DECODERS={"Otomatik","Yazılım"},TABS={"Library","My Library","Install","Ayarlar"};
+    private static final int[] WIDTH={1280,1920,2560,3840},HEIGHT={720,1080,1440,2160},FPS={30,60,90,120},AUDIO_PCT={100,150,200,300},
+        TOUCH_MODE_VALUES={0,2},TOUCH_ALPHAS={40,65,85,100};
+    private static final String[] CODECS={"H264","AV1","H265"},DECODERS={"Otomatik","Yazılım"},TABS={"Library","My Library","Install","Ayarlar"},
+        SETTINGS_TABS={"Yayın","Arayüz","Hata Bildir","Hakkında"},SCALING_MODES={"Sığdır","Doldur"},
+        HUD_POSITIONS={"Sağ üst","Sol üst","Sağ alt","Sol alt"},HUD_SIZES={"Küçük","Normal","Büyük"},
+        TOUCH_MODES={"Oyun kolu","Fare"};
+    private static final String REPO_URL="https://github.com/boysplaydraw/crownsoid";
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService network=Executors.newSingleThreadExecutor();
     private final Map<Integer,List<JSONObject>> cache=new HashMap<>();
     private final int[] positions=new int[3];
     private volatile int generation;
-    private int tab;
-    private String search="";
+    private int tab,settingsTab;
+    private String search="",lastError="";
     private Launch.Active activeGame;
     private Button resumeGame;
     private LinearLayout sessionBar;
@@ -163,7 +168,10 @@ public final class MainActivity extends Activity {
             .setPositiveButton("Tekrar giriş yap",(d,i)->signOut()).show();
     }
     private void errorAt(int g,Exception e){
-        later(g,()->{if(e instanceof LoginRequired)authError();else status.setText(error(e));});
+        later(g,()->{
+            if(e instanceof LoginRequired)authError();
+            else{String msg=error(e);lastError=msg;status.setText(msg);}
+        });
     }
     private TextView text(String s,int size,int color){
         TextView t=new TextView(this);
@@ -821,8 +829,9 @@ public final class MainActivity extends Activity {
         final TextView titleView=text("",15,INK),storeView=badge("Boosteroid",0xff182435,SOFT),badgeView=text("",17,MINT),chev=text("›",24,MUTED);
         GameCard(){
             super(MainActivity.this);
+            boolean compact=prefs.getBoolean("compact_list",false);
             setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(9),dp(8),dp(12),dp(8));
+            setPadding(dp(compact?6:9),dp(compact?5:8),dp(compact?10:12),dp(compact?5:8));
             FrameLayout tile=new FrameLayout(MainActivity.this);
             tile.setBackground(box(MINT_BG,0xff1f5950,10));tile.setClipToOutline(true);
             badgeView.setGravity(Gravity.CENTER);
@@ -830,12 +839,13 @@ public final class MainActivity extends Activity {
             tile.addView(badgeView,-1,-1);
             art.setScaleType(ImageView.ScaleType.CENTER_CROP);
             tile.addView(art,-1,-1);
-            addView(tile,dp(tv?90:78),dp(tv?64:58));
+            addView(tile,dp(compact?(tv?68:56):(tv?90:78)),dp(compact?(tv?48:42):(tv?64:58)));
             LinearLayout labels=new LinearLayout(MainActivity.this);
-            labels.setOrientation(VERTICAL);labels.setPadding(dp(11),0,dp(6),0);
+            labels.setOrientation(VERTICAL);labels.setPadding(dp(compact?9:11),0,dp(6),0);
+            titleView.setTextSize(compact?14:15);
             titleView.setTypeface(Typeface.DEFAULT_BOLD);
             titleView.setSingleLine();titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            titleView.setPadding(0,0,0,dp(4));
+            titleView.setPadding(0,0,0,dp(compact?2:4));
             labels.addView(titleView,-1,-2);
             labels.addView(storeView,new LinearLayout.LayoutParams(-2,-2));
             addView(labels,new LinearLayout.LayoutParams(0,-2,1));
@@ -975,21 +985,138 @@ public final class MainActivity extends Activity {
         lp.bottomMargin=dp(8);
         return lp;
     }
+    static int clampIndex(int value,int length,int fallback){
+        return (value>=0 && value<length)?value:fallback;
+    }
+    static String buildDiagnosticReport(String versionName,int versionCode,String device,String androidVersion,
+            int sdkInt,boolean isTv,int screenW,int screenH,String resolution,int fps,int bitrate,
+            String codec,String decoder,String scaling,String lastError,String userNote){
+        StringBuilder sb=new StringBuilder();
+        sb.append("### Crownsoid Android Tanı Bilgileri\n");
+        sb.append("- Sürüm: ").append(versionName).append(" (build ").append(versionCode).append(")\n");
+        sb.append("- Cihaz: ").append(device).append("\n");
+        sb.append("- Sistem: Android ").append(androidVersion).append(" (API ").append(sdkInt).append(")\n");
+        sb.append("- Mod: ").append(isTv?"Android TV":"Telefon / Tablet").append(" (").append(screenW).append("x").append(screenH).append(")\n");
+        sb.append("- Yayın: ").append(resolution).append(" @ ").append(fps).append(" FPS, ").append(bitrate).append(" Mbps\n");
+        sb.append("- Video: Codec=").append(codec).append(", Çözücü=").append(decoder).append(", Ölçekleme=").append(scaling).append("\n");
+        if(lastError!=null && !lastError.trim().isEmpty())
+            sb.append("- Son hata: ").append(lastError.trim()).append("\n");
+        if(userNote!=null && !userNote.trim().isEmpty())
+            sb.append("\n### Açıklama\n").append(userNote.trim()).append("\n");
+        return sb.toString();
+    }
+    static String buildIssueUrl(String repoUrl,String title,String body){
+        try{
+            String encTitle=java.net.URLEncoder.encode(title==null?"":title,"UTF-8").replace("+","%20");
+            String encBody=java.net.URLEncoder.encode(body==null?"":body,"UTF-8").replace("+","%20");
+            return repoUrl+"/issues/new?title="+encTitle+"&body="+encBody;
+        }catch(java.io.UnsupportedEncodingException e){
+            return repoUrl+"/issues/new";
+        }
+    }
+    private Switch styledSwitch(boolean checked,CompoundButton.OnCheckedChangeListener listener){
+        Switch toggle=new Switch(this);
+        toggle.setBackground(focusHighlight());
+        toggle.setPadding(dp(8),dp(4),dp(8),dp(4));
+        toggle.setChecked(checked);
+        ColorStateList thumbTint=new ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},
+            new int[]{MINT,0xffd0dceb});
+        ColorStateList trackTint=new ColorStateList(
+            new int[][]{{android.R.attr.state_checked},{}},
+            new int[]{0x881f5950,BORDER});
+        toggle.setThumbTintList(thumbTint);
+        toggle.setTrackTintList(trackTint);
+        toggle.setOnCheckedChangeListener(listener);
+        return toggle;
+    }
+    private LinearLayout toggleCard(String title,String subtitle,boolean checked,CompoundButton.OnCheckedChangeListener listener){
+        LinearLayout card=settingCard(null);
+        LinearLayout r=row();
+        LinearLayout textCol=new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView lbl=text(title,14,INK);
+        lbl.setTypeface(Typeface.DEFAULT_BOLD);
+        lbl.setPadding(dp(6),dp(2),dp(6),subtitle!=null && !subtitle.isEmpty()?0:dp(2));
+        textCol.addView(lbl);
+        if(subtitle!=null && !subtitle.isEmpty()){
+            TextView sub=text(subtitle,12,MUTED);
+            sub.setPadding(dp(6),dp(1),dp(6),dp(2));
+            textCol.addView(sub);
+        }
+        r.addView(textCol,new LinearLayout.LayoutParams(0,-2,1));
+        r.addView(styledSwitch(checked,listener));
+        card.addView(r);
+        return card;
+    }
+    private void openUrl(String url){
+        try{
+            Intent intent=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(intent);
+        }catch(ActivityNotFoundException | SecurityException e){
+            Toast.makeText(this,"Bağlantıyı açacak tarayıcı bulunamadı.",Toast.LENGTH_SHORT).show();
+        }
+    }
+    private String appVersionName(){
+        try{
+            String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+            return v!=null && !v.isEmpty()?v:"0.1.13-android.9";
+        }catch(Exception e){return "0.1.13-android.9";}
+    }
+    private int appVersionCode(){
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
+            return (int)info.getLongVersionCode();
+        }catch(Exception e){return 9;}
+    }
+    private String currentDiagnostics(String userNote){
+        int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
+        int fpsIdx=clampIndex(pref("fps",1),FPS.length,1);
+        int codecIdx=clampIndex(pref("codec",0),CODECS.length,0);
+        int decIdx=clampIndex(pref("decoder",0),DECODERS.length,0);
+        int scaleIdx=clampIndex(pref("scale",0),SCALING_MODES.length,0);
+        android.util.DisplayMetrics dm=getResources().getDisplayMetrics();
+        String device=(Build.MANUFACTURER+" "+Build.MODEL).trim();
+        return buildDiagnosticReport(appVersionName(),appVersionCode(),device,Build.VERSION.RELEASE,Build.VERSION.SDK_INT,
+            tv,dm.widthPixels,dm.heightPixels,WIDTH[resIdx]+"×"+HEIGHT[resIdx],FPS[fpsIdx],pref("rate",20),
+            CODECS[codecIdx],DECODERS[decIdx],SCALING_MODES[scaleIdx],lastError,userNote);
+    }
     private void settings(){
-        remember();reset("settings");
+        if(!"settings".equals(screen))remember();
+        reset("settings");
+        settingsTab=clampIndex(settingsTab,SETTINGS_TABS.length,0);
+
         LinearLayout header=row();
         header.setBackground(box(SIDEBAR,BORDER,12));
         header.setPadding(dp(6),dp(5),dp(6),dp(5));
         Button backBtn=button("← Kütüphane",()->library(false));
         header.addView(backBtn,new LinearLayout.LayoutParams(-2,-2));
-        TextView headTitle=text("Yayın ayarları",tv?18:16,INK);
+        TextView headTitle=text("Ayarlar",tv?18:16,INK);
         headTitle.setTypeface(Typeface.DEFAULT_BOLD);
         headTitle.setGravity(Gravity.CENTER);
         header.addView(headTitle,new LinearLayout.LayoutParams(0,-2,1));
         header.addView(dangerButton("Çıkış yap",this::signOut),new LinearLayout.LayoutParams(-2,-2));
         LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);
-        hp.bottomMargin=dp(8);
+        hp.bottomMargin=dp(6);
         page.addView(header,hp);
+
+        LinearLayout tabBar=row();
+        tabBar.setBackground(box(SIDEBAR,BORDER,12));
+        tabBar.setPadding(dp(4),dp(4),dp(4),dp(4));
+        Button activeTabBtn=null;
+        for(int i=0;i<SETTINGS_TABS.length;i++){
+            int idx=i;
+            boolean active=settingsTab==i;
+            Button b=chipButton(SETTINGS_TABS[i],active,()->{
+                if(settingsTab!=idx){settingsTab=idx;settings();}
+            });
+            cell(tabBar,b);
+            if(active)activeTabBtn=b;
+        }
+        LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(-1,-2);
+        tp.bottomMargin=dp(8);
+        page.addView(tabBar,tp);
 
         ScrollView scroll=new ScrollView(this);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -997,28 +1124,37 @@ public final class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(panel);
 
+        switch(settingsTab){
+            case 1:buildInterfaceSettings(panel);break;
+            case 2:buildBugReportSettings(panel);break;
+            case 3:buildAboutSettings(panel);break;
+            default:buildStreamSettings(panel);break;
+        }
+        if(activeTabBtn!=null)activeTabBtn.requestFocus();
+        else backBtn.requestFocus();
+    }
+    private void buildStreamSettings(LinearLayout panel){
         // 1. Çözünürlük
         LinearLayout resCard=settingCard(null);
         LinearLayout resRow=row();
         TextView resLbl=text("Çözünürlük",14,INK);
         resLbl.setTypeface(Typeface.DEFAULT_BOLD);
         resRow.addView(resLbl,new LinearLayout.LayoutParams(0,-2,1));
-        int resIdx=pref("res",1);
-        if(resIdx<0 || resIdx>=HEIGHT.length)resIdx=1;
+        int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
         Button resolution=button(WIDTH[resIdx]+" × "+HEIGHT[resIdx]+"  ›",()->{});
         resolution.setOnClickListener(v->{
-            int next=set("res",(pref("res",1)+1)%HEIGHT.length);
+            int next=set("res",(clampIndex(pref("res",1),HEIGHT.length,1)+1)%HEIGHT.length);
             resolution.setText(WIDTH[next]+" × "+HEIGHT[next]+"  ›");
         });
         resRow.addView(resolution,new LinearLayout.LayoutParams(-2,-2));
         resCard.addView(resRow);
         panel.addView(resCard,cardMargin());
 
-        // 2. Kare hızı (segmented pills matching settings.png)
+        // 2. Kare hızı
         LinearLayout fpsCard=settingCard("Kare hızı");
         LinearLayout fpsRow=row();
         Button[] fpsChips=new Button[FPS.length];
-        int currentFps=pref("fps",1);
+        int currentFps=clampIndex(pref("fps",1),FPS.length,1);
         for(int i=0;i<FPS.length;i++){
             int idx=i;
             fpsChips[i]=chipButton(FPS[i]+" FPS",currentFps==i,()->{
@@ -1033,33 +1169,44 @@ public final class MainActivity extends Activity {
         // 3. Codec & Çözücü
         LinearLayout decCard=settingCard("Video akışı");
         LinearLayout decRow=row();
-        int codecIdx=pref("codec",0);
-        if(codecIdx<0 || codecIdx>=CODECS.length)codecIdx=0;
+        int codecIdx=clampIndex(pref("codec",0),CODECS.length,0);
         Button codec=button("Codec: "+CODECS[codecIdx],()->{});
         codec.setOnClickListener(v->{
-            int current=pref("codec",0);
-            if(current<0 || current>=CODECS.length)current=0;
+            int current=clampIndex(pref("codec",0),CODECS.length,0);
             codec.setText("Codec: "+CODECS[set("codec",(current+1)%CODECS.length)]);
         });
         cell(decRow,codec);
-        int decoderIdx=pref("decoder",0);
-        if(decoderIdx<0 || decoderIdx>=DECODERS.length)decoderIdx=0;
+        int decoderIdx=clampIndex(pref("decoder",0),DECODERS.length,0);
         Button decoder=button("Çözücü: "+DECODERS[decoderIdx],()->{});
         decoder.setOnClickListener(v->{
-            int current=pref("decoder",0);
-            if(current<0 || current>=DECODERS.length)current=0;
+            int current=clampIndex(pref("decoder",0),DECODERS.length,0);
             decoder.setText("Çözücü: "+DECODERS[set("decoder",(current+1)%DECODERS.length)]);
         });
         cell(decRow,decoder);
         decCard.addView(decRow);
         panel.addView(decCard,cardMargin());
 
-        // 4. Ses seviyesi (segmented pills)
+        // 4. Görüntü ölçekleme
+        LinearLayout scaleCard=settingCard("Görüntü ölçekleme");
+        LinearLayout scaleRow=row();
+        Button[] scaleChips=new Button[SCALING_MODES.length];
+        int scaleIdx=clampIndex(pref("scale",0),SCALING_MODES.length,0);
+        for(int i=0;i<SCALING_MODES.length;i++){
+            int idx=i;
+            scaleChips[i]=chipButton(SCALING_MODES[i],scaleIdx==i,()->{
+                set("scale",idx);
+                for(int j=0;j<scaleChips.length;j++)styleChip(scaleChips[j],j==idx);
+            });
+            cell(scaleRow,scaleChips[i]);
+        }
+        scaleCard.addView(scaleRow);
+        panel.addView(scaleCard,cardMargin());
+
+        // 5. Ses seviyesi
         LinearLayout audioCard=settingCard("Ses seviyesi (Hoparlör kazancı)");
         LinearLayout audioRow=row();
         Button[] audioChips=new Button[AUDIO_PCT.length];
-        int audioIdx=pref("audio",1);
-        if(audioIdx<0 || audioIdx>=AUDIO_PCT.length)audioIdx=1;
+        int audioIdx=clampIndex(pref("audio",1),AUDIO_PCT.length,1);
         for(int i=0;i<AUDIO_PCT.length;i++){
             int idx=i;
             audioChips[i]=chipButton(AUDIO_PCT[i]+"%",audioIdx==i,()->{
@@ -1071,7 +1218,7 @@ public final class MainActivity extends Activity {
         audioCard.addView(audioRow);
         panel.addView(audioCard,cardMargin());
 
-        // 5. Bitrate slider
+        // 6. Bitrate slider
         LinearLayout rateCard=settingCard(null);
         LinearLayout rateHead=row();
         TextView rateLbl=text("Bağlantı hızı (bitrate)",14,INK);
@@ -1101,33 +1248,199 @@ public final class MainActivity extends Activity {
         rateCard.addView(rateBounds);
         panel.addView(rateCard,cardMargin());
 
-        // 6. Performans göstergesi toggle switch
-        LinearLayout hudCard=settingCard(null);
-        LinearLayout hudRow=row();
-        TextView hudLbl=text("Performans göstergesi",14,INK);
-        hudLbl.setTypeface(Typeface.DEFAULT_BOLD);
-        hudRow.addView(hudLbl,new LinearLayout.LayoutParams(0,-2,1));
-        Switch toggle=new Switch(this);
-        toggle.setBackground(focusHighlight());
-        toggle.setPadding(dp(8),dp(4),dp(8),dp(4));
-        toggle.setChecked(prefs.getBoolean("overlay",true));
-        ColorStateList thumbTint=new ColorStateList(
-            new int[][]{{android.R.attr.state_checked},{}},
-            new int[]{MINT,0xffd0dceb});
-        ColorStateList trackTint=new ColorStateList(
-            new int[][]{{android.R.attr.state_checked},{}},
-            new int[]{0x881f5950,BORDER});
-        toggle.setThumbTintList(thumbTint);
-        toggle.setTrackTintList(trackTint);
-        toggle.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("overlay",on).apply());
-        hudRow.addView(toggle);
-        hudCard.addView(hudRow);
-        panel.addView(hudCard,cardMargin());
+        // 7. Ekranı açık tut
+        panel.addView(toggleCard("Ekranı açık tut",null,prefs.getBoolean("keep_screen_on",true),
+            (v,on)->prefs.edit().putBoolean("keep_screen_on",on).apply()),cardMargin());
+
+        // 8. Otomatik Resim İçinde Resim
+        if(supportsPip()){
+            panel.addView(toggleCard("Otomatik Resim İçinde Resim",null,prefs.getBoolean("auto_pip",true),
+                (v,on)->prefs.edit().putBoolean("auto_pip",on).apply()),cardMargin());
+        }
 
         TextView note=text("Tercihler bu cihazda saklanır ve sonraki yayında uygulanır.",12,MUTED);
         note.setPadding(dp(6),dp(2),dp(6),dp(6));
         panel.addView(note);
-        backBtn.requestFocus();
+    }
+    private void buildInterfaceSettings(LinearLayout panel){
+        // 1. Performans göstergesi
+        panel.addView(toggleCard("Performans göstergesi",null,prefs.getBoolean("overlay",true),
+            (v,on)->prefs.edit().putBoolean("overlay",on).apply()),cardMargin());
+
+        // 2. Gösterge konumu
+        LinearLayout posCard=settingCard("Gösterge konumu");
+        LinearLayout posRow=row();
+        Button[] posChips=new Button[HUD_POSITIONS.length];
+        int posIdx=clampIndex(pref("hud_pos",0),HUD_POSITIONS.length,0);
+        for(int i=0;i<HUD_POSITIONS.length;i++){
+            int idx=i;
+            posChips[i]=chipButton(HUD_POSITIONS[i],posIdx==i,()->{
+                set("hud_pos",idx);
+                for(int j=0;j<posChips.length;j++)styleChip(posChips[j],j==idx);
+            });
+            cell(posRow,posChips[i]);
+        }
+        posCard.addView(posRow);
+        panel.addView(posCard,cardMargin());
+
+        // 3. Gösterge metin boyutu
+        LinearLayout sizeCard=settingCard("Gösterge metin boyutu");
+        LinearLayout sizeRow=row();
+        Button[] sizeChips=new Button[HUD_SIZES.length];
+        int sizeIdx=clampIndex(pref("hud_size",1),HUD_SIZES.length,1);
+        for(int i=0;i<HUD_SIZES.length;i++){
+            int idx=i;
+            sizeChips[i]=chipButton(HUD_SIZES[i],sizeIdx==i,()->{
+                set("hud_size",idx);
+                for(int j=0;j<sizeChips.length;j++)styleChip(sizeChips[j],j==idx);
+            });
+            cell(sizeRow,sizeChips[i]);
+        }
+        sizeCard.addView(sizeRow);
+        panel.addView(sizeCard,cardMargin());
+
+        if(!tv){
+            // 4. Dokunmatik kontrol modu
+            LinearLayout modeCard=settingCard("Dokunmatik kontrol modu");
+            LinearLayout modeRow=row();
+            Button[] modeChips=new Button[TOUCH_MODES.length];
+            int modeIdx=clampIndex(pref("touch_mode",1),TOUCH_MODES.length,1);
+            for(int i=0;i<TOUCH_MODES.length;i++){
+                int idx=i;
+                modeChips[i]=chipButton(TOUCH_MODES[i],modeIdx==i,()->{
+                    set("touch_mode",idx);
+                    for(int j=0;j<modeChips.length;j++)styleChip(modeChips[j],j==idx);
+                });
+                cell(modeRow,modeChips[i]);
+            }
+            modeCard.addView(modeRow);
+            panel.addView(modeCard,cardMargin());
+
+            // 5. Dokunmatik kontrol opaklığı
+            LinearLayout alphaCard=settingCard("Dokunmatik kontrol opaklığı");
+            LinearLayout alphaRow=row();
+            Button[] alphaChips=new Button[TOUCH_ALPHAS.length];
+            int alphaIdx=clampIndex(pref("touch_alpha",3),TOUCH_ALPHAS.length,3);
+            for(int i=0;i<TOUCH_ALPHAS.length;i++){
+                int idx=i;
+                alphaChips[i]=chipButton(TOUCH_ALPHAS[i]+"%",alphaIdx==i,()->{
+                    set("touch_alpha",idx);
+                    for(int j=0;j<alphaChips.length;j++)styleChip(alphaChips[j],j==idx);
+                });
+                cell(alphaRow,alphaChips[i]);
+            }
+            alphaCard.addView(alphaRow);
+            panel.addView(alphaCard,cardMargin());
+        }
+
+        // 6. Kompakt kütüphane listesi
+        panel.addView(toggleCard("Kompakt kütüphane listesi","Oyun kartlarını daha dar ve yoğun gösterir.",
+            prefs.getBoolean("compact_list",false),
+            (v,on)->prefs.edit().putBoolean("compact_list",on).apply()),cardMargin());
+
+        // 7. Veri ve tercihler
+        LinearLayout dataCard=settingCard("Veri ve tercihler");
+        LinearLayout dataRow=row();
+        cell(dataRow,button("Kapak önbelleğini temizle",()->{
+            covers.clearCache();
+            Toast.makeText(this,"Kapak önbelleği temizlendi.",Toast.LENGTH_SHORT).show();
+        }));
+        cell(dataRow,dangerButton("Ayarları sıfırla",()->showModal(
+            "Ayarları sıfırla?",
+            "Tüm yayın ve arayüz tercihleri varsayılan değerlere döndürülecek.",
+            new String[]{"Vazgeç","Sıfırla"},
+            new Runnable[]{
+                ()->{},
+                ()->{
+                    prefs.edit().clear().apply();
+                    settings();
+                    Toast.makeText(this,"Ayarlar sıfırlandı.",Toast.LENGTH_SHORT).show();
+                }
+            })));
+        dataCard.addView(dataRow);
+        panel.addView(dataCard,cardMargin());
+    }
+    private void buildBugReportSettings(LinearLayout panel){
+        LinearLayout infoCard=settingCard("Hata bildirimi");
+        TextView info=text("Bir hata ile karşılaştıysan aşağıdaki cihaz ve yayın bilgilerini GitHub üzerinden paylaşabilirsin. Hesap bilgilerin ve oturum anahtarların dahil edilmez.",13,SOFT);
+        info.setLineSpacing(0,1.2f);
+        info.setPadding(dp(2),0,dp(2),0);
+        infoCard.addView(info);
+        panel.addView(infoCard,cardMargin());
+
+        LinearLayout noteCard=settingCard("Sorun açıklaması");
+        EditText noteInput=new EditText(this);
+        noteInput.setHint("Kısa sorun açıklaması (isteğe bağlı)");
+        noteInput.setMinLines(2);
+        noteInput.setMaxLines(3);
+        noteInput.setGravity(Gravity.TOP|Gravity.LEFT);
+        noteInput.setTextColor(INK);noteInput.setHintTextColor(MUTED);
+        noteInput.setBackground(box(SIDEBAR,BORDER,10));
+        noteInput.setPadding(dp(12),dp(9),dp(12),dp(9));
+        noteInput.setSaveEnabled(false);
+        noteCard.addView(noteInput,new LinearLayout.LayoutParams(-1,-2));
+        panel.addView(noteCard,cardMargin());
+
+        LinearLayout diagCard=settingCard("Tanı bilgileri önizlemesi");
+        TextView diagView=text(currentDiagnostics(""),12,SOFT);
+        diagView.setTypeface(Typeface.MONOSPACE);
+        diagView.setBackground(box(SIDEBAR,BORDER,10));
+        diagView.setPadding(dp(10),dp(8),dp(10),dp(8));
+        diagView.setLineSpacing(dp(2),1.1f);
+        diagView.setTextIsSelectable(true);
+        diagCard.addView(diagView,new LinearLayout.LayoutParams(-1,-2));
+        panel.addView(diagCard,cardMargin());
+
+        LinearLayout actions=row();
+        cell(actions,primaryButton("GitHub'da hata bildir",()->{
+            String report=currentDiagnostics(noteInput.getText().toString());
+            openUrl(buildIssueUrl(REPO_URL,"Android: Hata bildirimi",report));
+        }));
+        cell(actions,button("Tanı bilgilerini kopyala",()->{
+            String report=currentDiagnostics(noteInput.getText().toString());
+            ClipboardManager cb=(ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(cb!=null){
+                cb.setPrimaryClip(ClipData.newPlainText("Crownsoid Diagnostics",report));
+                Toast.makeText(this,"Tanı bilgileri panoya kopyalandı.",Toast.LENGTH_SHORT).show();
+            }
+        }));
+        panel.addView(actions,cardMargin());
+    }
+    private void buildAboutSettings(LinearLayout panel){
+        LinearLayout brandCard=settingCard(null);
+        brandCard.addView(brandRow(28,22));
+        LinearLayout eye=eyebrow("AÇIK KAYNAK İSTEMCİ");
+        LinearLayout.LayoutParams ep=new LinearLayout.LayoutParams(-2,-2);
+        ep.topMargin=dp(10);
+        brandCard.addView(eye,ep);
+        LinearLayout.LayoutParams vp=new LinearLayout.LayoutParams(-2,-2);
+        vp.topMargin=dp(8);
+        brandCard.addView(badge("v"+appVersionName()+"  (build "+appVersionCode()+")",MINT_BG,MINT),vp);
+        TextView desc=text("Boosteroid bulut oyun hizmeti için açık kaynaklı yerel Android ve Android TV istemcisi.",13,SOFT);
+        desc.setLineSpacing(0,1.2f);
+        desc.setPadding(dp(2),dp(10),dp(2),0);
+        brandCard.addView(desc);
+        panel.addView(brandCard,cardMargin());
+
+        LinearLayout linksCard=settingCard("Bağlantılar");
+        LinearLayout linksRow=row();
+        cell(linksRow,button("GitHub Deposu",()->openUrl(REPO_URL)));
+        cell(linksRow,button("Sürümler (Releases)",()->openUrl(REPO_URL+"/releases")));
+        cell(linksRow,button("Lisans (MIT)",()->openUrl(REPO_URL+"/blob/main/LICENSE")));
+        linksCard.addView(linksRow);
+        panel.addView(linksCard,cardMargin());
+
+        LinearLayout compCard=settingCard("Bileşenler ve Cihaz");
+        String device=(Build.MANUFACTURER+" "+Build.MODEL).trim();
+        String details="• Bileşenler: WebRTC Android SDK, OkHttp, ZXing, Rust JNI Input\n"
+            +"• Cihaz: "+device+"\n"
+            +"• Sistem: Android "+Build.VERSION.RELEASE+" (API "+Build.VERSION.SDK_INT+")\n"
+            +"• Arayüz modu: "+(tv?"Android TV":"Telefon / Tablet");
+        TextView compText=text(details,13,SOFT);
+        compText.setLineSpacing(dp(2),1.25f);
+        compText.setPadding(dp(2),0,dp(2),0);
+        compCard.addView(compText);
+        panel.addView(compCard,cardMargin());
     }
 
     private ScrollView loading;
@@ -1141,6 +1454,10 @@ public final class MainActivity extends Activity {
         loading.addView(page,-1,-2);
         root.addView(loading,-1,-1);
         controls=new TouchControls(this,getSystemService(InputManager.class),this::streamMenu,this::openSystemKeyboard,!tv,supportsPip()?this::openPip:null);
+        if(!tv){
+            controls.setInitialMode(TOUCH_MODE_VALUES[clampIndex(pref("touch_mode",1),TOUCH_MODE_VALUES.length,1)]);
+            controls.setAlpha(TOUCH_ALPHAS[clampIndex(pref("touch_alpha",3),TOUCH_ALPHAS.length,3)]/100f);
+        }
         root.addView(controls,-1,-1);
         page.setGravity(Gravity.CENTER);
         page.setBackgroundColor(BG);
@@ -1168,7 +1485,8 @@ public final class MainActivity extends Activity {
         card.addView(cancel,cp);cancel.requestFocus();
         int maxW=Math.min(dp(380),getResources().getDisplayMetrics().widthPixels-dp(32));
         page.addView(card,new LinearLayout.LayoutParams(maxW,-2));
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(prefs.getBoolean("keep_screen_on",true))
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Launch request=new Launch(cloud,id);request.resumeSession=resumeSession;launch=request;
         task=network.submit(()->{
             try{
@@ -1199,7 +1517,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onUserLeaveHint(){
         super.onUserLeaveHint();
-        if("stream".equals(screen) && modal==null)openPip();
+        if("stream".equals(screen) && modal==null && prefs.getBoolean("auto_pip",true))openPip();
     }
     @Override public void onPictureInPictureModeChanged(boolean small,Configuration config){
         super.onPictureInPictureModeChanged(small,config);
@@ -1296,6 +1614,7 @@ public final class MainActivity extends Activity {
             status.setText("Yayın sunucusuna bağlanılıyor…");
             int res=pref("res",1);
             streamW=WIDTH[res];streamH=HEIGHT[res];
+            int scaleIdx=clampIndex(pref("scale",0),SCALING_MODES.length,0);
             video=new SurfaceViewRenderer(this);
             EglBase egl=EglBase.create();
             video.init(egl.getEglBaseContext(),new RendererCommon.RendererEvents(){
@@ -1318,27 +1637,32 @@ public final class MainActivity extends Activity {
                         try{
                             input=new Input(getSystemService(InputManager.class),stream,controls);
                             input.setVideoSize(streamW,streamH);
+                            input.setFillScale(scaleIdx==1);
                         }catch(LinkageError e){stopGame("Rust giriş modülü yüklenemedi.");}
                     });
                 }
             });
-            video.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT);
+            video.setScalingType(scaleIdx==1?RendererCommon.ScalingType.SCALE_ASPECT_FILL:RendererCommon.ScalingType.SCALE_ASPECT_FIT);
             video.setFocusable(true);
             video.setOnCapturedPointerListener((v,ev)->input!=null && modal==null && input.capturedPointer(ev));
             // Let WebRTC measure the actual fitted video instead of cropping a MATCH_PARENT surface.
-            root.addView(video,0,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
-            hud=text("WebRTC bağlantısı kuruluyor…",tv?13:10,INK);
+            root.addView(video,0,new FrameLayout.LayoutParams(scaleIdx==1?-1:-2,scaleIdx==1?-1:-2,Gravity.CENTER));
+            int hudSizeIdx=clampIndex(pref("hud_size",1),HUD_SIZES.length,1);
+            int[] hudSizes=tv?new int[]{11,13,15}:new int[]{9,10,12};
+            hud=text("WebRTC bağlantısı kuruluyor…",hudSizes[hudSizeIdx],INK);
             hud.setBackground(box(0xe60b1018,BORDER,10));
             hud.setPadding(dp(10),dp(7),dp(10),dp(7));
             hud.setLineSpacing(dp(2),1f);
-            FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);
-            hp.setMargins(0,dp(tv?16:6),dp(tv?20:8),0);root.addView(hud,hp);
+            int hudPosIdx=clampIndex(pref("hud_pos",0),HUD_POSITIONS.length,0);
+            int hudGravity=hudPosIdx==1?(Gravity.TOP|Gravity.LEFT):hudPosIdx==2?(Gravity.BOTTOM|Gravity.RIGHT):hudPosIdx==3?(Gravity.BOTTOM|Gravity.LEFT):(Gravity.TOP|Gravity.RIGHT);
+            FrameLayout.LayoutParams hp=new FrameLayout.LayoutParams(-2,-2,hudGravity);
+            int mv=dp(tv?16:6),mh=dp(tv?20:8);
+            hp.setMargins((hudGravity&Gravity.LEFT)!=0?mh:0,(hudGravity&Gravity.TOP)!=0?mv:0,(hudGravity&Gravity.RIGHT)!=0?mh:0,(hudGravity&Gravity.BOTTOM)!=0?mv:0);
+            root.addView(hud,hp);
             hud.setVisibility(View.GONE);
             overlay=prefs.getBoolean("overlay",true);
-            int codecIdx=pref("codec",0);
-            if(codecIdx<0 || codecIdx>=CODECS.length)codecIdx=0;
-            int audioIdx=pref("audio",1);
-            if(audioIdx<0 || audioIdx>=AUDIO_PCT.length)audioIdx=1;
+            int codecIdx=clampIndex(pref("codec",0),CODECS.length,0);
+            int audioIdx=clampIndex(pref("audio",1),AUDIO_PCT.length,1);
             boolean softwareDecoder=pref("decoder",0)==1;
             stream=new Stream(getApplicationContext(),request,WIDTH[res],HEIGHT[res],FPS[pref("fps",1)],pref("rate",20),
                 AUDIO_PCT[audioIdx]/100.0,CODECS[codecIdx],softwareDecoder,video,egl,reason->later(g,()->{
@@ -1434,9 +1758,10 @@ public final class MainActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void stopGame(String message){
+        if(message!=null && !message.isEmpty())lastError=message;
         releaseGame();
         library(true);
-        if(!message.isEmpty())new AlertDialog.Builder(this).setTitle("Yayın").setMessage(message).setPositiveButton("Tamam",null).show();
+        if(message!=null && !message.isEmpty())new AlertDialog.Builder(this).setTitle("Yayın").setMessage(message).setPositiveButton("Tamam",null).show();
     }
     private void toggleOverlay(){overlay=!overlay;hud.setVisibility(overlay?View.VISIBLE:View.GONE);}
     private void closeModal(){
@@ -1628,13 +1953,20 @@ public final class MainActivity extends Activity {
             }
             if(k==KeyEvent.KEYCODE_BUTTON_L1 && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
                 if("library".equals(screen) && tab>0){remember();tab--;library(true);return true;}
-                if("settings".equals(screen)){library(false);return true;}
+                if("settings".equals(screen)){
+                    if(settingsTab>0){settingsTab--;settings();}
+                    else library(false);
+                    return true;
+                }
             }
             if(k==KeyEvent.KEYCODE_BUTTON_R1 && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
                 if("library".equals(screen)){
                     remember();
                     if(tab<2){tab++;library(true);}else settings();
                     return true;
+                }
+                if("settings".equals(screen) && settingsTab<SETTINGS_TABS.length-1){
+                    settingsTab++;settings();return true;
                 }
             }
         }

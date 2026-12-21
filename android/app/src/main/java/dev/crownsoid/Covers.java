@@ -47,6 +47,7 @@ final class Covers {
     };
     private final ThreadPoolExecutor pool=new ThreadPoolExecutor(3,3,15,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(32),new ThreadPoolExecutor.DiscardOldestPolicy());
+    void clearCache(){cache.evictAll();}
     void close(){pool.shutdownNow();cache.evictAll();}
     void bind(ImageView view,String url){
         view.setTag(url);

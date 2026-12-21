@@ -384,4 +384,52 @@ public class ProtocolTest {
         },42,"closing",()->{},(api,game,id)->{throw new Problem("closed");});
         assertEquals(3,calls[0]);
     }
+    @Test public void mapPointAccountsForFillCropping(){
+        // 16:9 video (1920x1080) inside wider 3088x1440 screen in fill mode -> cw=3088, ch=1737, top=-148.5
+        float[] center=Input.mapPoint(1544f,720f,3088,1440,1920,1080,true);
+        assertEquals(0.5f,center[0],0.002f);
+        assertEquals(0.5f,center[1],0.002f);
+        assertEquals(3088f,center[2],0.5f);
+        assertEquals(1737f,center[3],0.5f);
+        float[] leftEdge=Input.mapPoint(0f,720f,3088,1440,1920,1080,true);
+        assertEquals(0.0f,leftEdge[0],0.002f);
+        assertEquals(0.5f,leftEdge[1],0.002f);
+        float[] rightEdge=Input.mapPoint(3088f,720f,3088,1440,1920,1080,true);
+        assertEquals(1.0f,rightEdge[0],0.002f);
+        assertEquals(0.5f,rightEdge[1],0.002f);
+        assertTrue(Input.insideVideo(0f,0f,3088,1440,center));
+        assertTrue(Input.insideVideo(3087f,1439f,3088,1440,center));
+    }
+    @Test public void clampIndexReturnsFallbackOutOfRange(){
+        assertEquals(0,MainActivity.clampIndex(0,4,1));
+        assertEquals(3,MainActivity.clampIndex(3,4,1));
+        assertEquals(1,MainActivity.clampIndex(-1,4,1));
+        assertEquals(2,MainActivity.clampIndex(4,4,2));
+        assertEquals(0,MainActivity.clampIndex(0,0,0));
+    }
+    @Test public void buildDiagnosticReportFormatsFieldsConditionally(){
+        String basic=MainActivity.buildDiagnosticReport("0.1.13-android.9",9,"Google Pixel","15",35,
+            false,2400,1080,"1920×1080",60,25,"H264","Otomatik","Sığdır","","");
+        assertTrue(basic.contains("0.1.13-android.9 (build 9)"));
+        assertTrue(basic.contains("Google Pixel"));
+        assertTrue(basic.contains("Android 15 (API 35)"));
+        assertTrue(basic.contains("Telefon / Tablet (2400x1080)"));
+        assertTrue(basic.contains("1920×1080 @ 60 FPS, 25 Mbps"));
+        assertTrue(basic.contains("Codec=H264, Çözücü=Otomatik, Ölçekleme=Sığdır"));
+        assertFalse(basic.contains("Son hata:"));
+        assertFalse(basic.contains("### Açıklama"));
+
+        String full=MainActivity.buildDiagnosticReport("0.1.13-android.9",9,"Sony BRAVIA","12",31,
+            true,1920,1080,"1920×1080",60,40,"AV1","Yazılım","Doldur","Timeout hatası","Ses kesiliyor");
+        assertTrue(full.contains("Android TV (1920x1080)"));
+        assertTrue(full.contains("Son hata: Timeout hatası"));
+        assertTrue(full.contains("### Açıklama\nSes kesiliyor"));
+    }
+    @Test public void buildIssueUrlEncodesParameters(){
+        String url=MainActivity.buildIssueUrl("https://github.com/boysplaydraw/crownsoid","Android: Hata bildirimi","Satır 1\nSatır 2 & test");
+        assertTrue(url.startsWith("https://github.com/boysplaydraw/crownsoid/issues/new?title="));
+        assertTrue(url.contains("title=Android%3A%20Hata%20bildirimi"));
+        assertTrue(url.contains("body=Sat%C4%B1r%201%0ASat%C4%B1r%202%20%26%20test"));
+        assertFalse(url.contains(" "));
+    }
 }
