@@ -21,13 +21,18 @@ final class Input implements InputManager.InputDeviceListener {
         MotionEvent.AXIS_Z,MotionEvent.AXIS_RZ,MotionEvent.AXIS_RTRIGGER};
 
     private final TouchControls controls;
-    private boolean physical,registered,closed;
+    private boolean physical,registered,closed,fillScale;
     void setVideoSize(int w,int h){if(w>0 && h>0){videoW=w;videoH=h;}}
+    void setFillScale(boolean fill){this.fillScale=fill;}
     static float[] mapPoint(float px,float py,int viewW,int viewH,int videoW,int videoH){
+        return mapPoint(px,py,viewW,viewH,videoW,videoH,false);
+    }
+    static float[] mapPoint(float px,float py,int viewW,int viewH,int videoW,int videoH,boolean fill){
         float left=0,top=0,cw=Math.max(1,viewW),ch=Math.max(1,viewH);
         if(videoW>0 && videoH>0 && viewW>0 && viewH>0){
             float viewAspect=(float)viewW/viewH,vidAspect=(float)videoW/videoH;
-            if(viewAspect>vidAspect){ch=viewH;cw=ch*vidAspect;left=(viewW-cw)/2f;top=0;}
+            boolean fitHeight=fill?(viewAspect<vidAspect):(viewAspect>vidAspect);
+            if(fitHeight){ch=viewH;cw=ch*vidAspect;left=(viewW-cw)/2f;top=0;}
             else{cw=viewW;ch=cw/vidAspect;left=0;top=(viewH-ch)/2f;}
         }
         float nx=Math.max(0f,Math.min(1f,(px-left)/cw));
@@ -270,7 +275,7 @@ final class Input implements InputManager.InputDeviceListener {
         boolean touch=e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN);
         if(touch && controls.keyboardVisible())return false;
         float px=e.getX(),py=e.getY();
-        float[] mapped=mapPoint(px,py,width,height,videoW,videoH);
+        float[] mapped=mapPoint(px,py,width,height,videoW,videoH,fillScale);
         float scaleX=videoW>0?videoW/mapped[2]:1f;
         float scaleY=videoH>0?videoH/mapped[3]:1f;
         if(x<0 || (touch && a==MotionEvent.ACTION_DOWN)){x=px;y=py;}

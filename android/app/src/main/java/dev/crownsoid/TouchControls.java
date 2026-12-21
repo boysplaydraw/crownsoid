@@ -37,6 +37,7 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
         devices.registerInputDeviceListener(this,null);
         detect();
     }
+    void setInitialMode(int m){if(systemKeys)mode=(m==0)?0:2;}
     private void detect(){
         if(!closed && input==null)show(!Input.hardware(devices));
     }
