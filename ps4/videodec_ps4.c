@@ -17,7 +17,7 @@
 #define VD2_PROT_CPU_RW          3
 #define VD2_PROT_CPU_WRITE_GPU_RW 0x32
 #define VD2_PROT_CPU_GPU_RW      0x33
-#define VD2_FRAME_COUNT          3
+#define VD2_FRAME_COUNT          4
 #define VD2_INPUT_CAP            (2 * 1024 * 1024)
 
 typedef struct {
@@ -106,10 +106,24 @@ extern int nv12_to_rgb32_scaled(const uint8_t *y, int y_stride,
                                 uint32_t *dst, int dst_w, int dst_h,
                                 int rshift, int gshift, int bshift);
 
+extern uint32_t ticks(void);
 static volatile int g_hwdec_gnm_used = 0;
+static volatile uint32_t g_last_gnm_submit = 0;
 
 void ps4_hwdec_frame_done(void) {
-    if (g_hwdec_gnm_used) sceGnmSubmitDone();
+    if (g_hwdec_gnm_used) {
+        sceGnmSubmitDone();
+        g_last_gnm_submit = ticks();
+    }
+}
+
+void ps4_hwdec_poll_submit(void) {
+    if (!g_hwdec_gnm_used) return;
+    uint32_t now = ticks();
+    if ((uint32_t)(now - g_last_gnm_submit) >= 4u) {
+        sceGnmSubmitDone();
+        g_last_gnm_submit = now;
+    }
 }
 
 typedef struct {
@@ -182,7 +196,7 @@ void ps4_hwdec_close(void *handle) {
     free(h);
 }
 
-void *ps4_hwdec_open(void) {
+void *ps4_hwdec_open(int high_res) {
     if (sceSysmoduleLoadModule(VD2_SYSMODULE_VIDEODEC2) < 0) return NULL;
 
     Ps4HwDec *h = (Ps4HwDec *)calloc(1, sizeof(Ps4HwDec));
@@ -222,7 +236,7 @@ void *ps4_hwdec_open(void) {
     cfg.maxWidth = 1920;
     cfg.maxHeight = 1080;
     cfg.maxDpbFrames = 4;
-    cfg.pipelineDepth = 1;
+    cfg.pipelineDepth = high_res ? 2u : 1u;
     cfg.computeQueue = (uint64_t)(uintptr_t)h->queue;
     cfg.cpuAffinity = 0x3f;
     cfg.cpuPriority = 490;
@@ -288,6 +302,7 @@ void *ps4_hwdec_open(void) {
         return NULL;
     }
     g_hwdec_gnm_used = 1;
+    g_last_gnm_submit = ticks();
     return h;
 }
 

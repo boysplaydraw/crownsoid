@@ -20,7 +20,7 @@ mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.14";
+const VERSION: &str = "0.1.15";
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;
@@ -41,8 +41,18 @@ const TABS: [&str; 5] = [
 ];
 const SETTINGS_TABS: [&str; 4] = ["Yayın", "Arayüz", "Hata Bildir", "Hakkında"];
 const SCALING_MODES: [&str; 2] = ["Sığdır", "Doldur"];
+const KB_LANGS: [&str; 3] = ["EN-US", "TR-Q", "DE"];
 const HUD_POSITIONS: [&str; 4] = ["Sol üst", "Sağ üst", "Sol alt", "Sağ alt"];
 const HUD_SIZES: [&str; 3] = ["Küçük", "Normal", "Büyük"];
+const HUD_STYLES: [&str; 2] = ["Ayrıntılı", "Tek satır"];
+const DEADZONES: [&str; 3] = ["Dar", "Normal", "Geniş"];
+fn deadzone_threshold(idx: usize) -> f32 {
+    match idx {
+        0 => 0.06,
+        2 => 0.16,
+        _ => 0.10,
+    }
+}
 const SORT_MODES: [&str; 3] = ["Varsayılan", "A → Z", "Z → A"];
 const CONTENT: usize = TABS.len() + 1;
 const OPTIONS: [&[&str]; 4] = [
@@ -125,11 +135,21 @@ struct App {
     scale_mode: usize,
     hud_pos: usize,
     hud_size: usize,
+    hud_single_line: bool,
+    hud_opacity: u8,
+    hdr: bool,
+    kb_lang: usize,
+    deadzone: usize,
+    favorites: std::collections::HashSet<u64>,
+    fav_only: bool,
     auto_update: bool,
     compact_cards: bool,
     reset_confirm: bool,
     sort_mode: usize,
     store_filter: String,
+    picker: Option<Picker>,
+    picker_idx: usize,
+    picker_scroll: usize,
     speedtest: speedtest::SpeedTester,
     updater: update::Updater,
     page: usize,
@@ -157,11 +177,21 @@ impl Default for App {
             scale_mode: 0,
             hud_pos: 0,
             hud_size: 1,
+            hud_single_line: false,
+            hud_opacity: 90,
+            hdr: false,
+            kb_lang: 0,
+            deadzone: 1,
+            favorites: std::collections::HashSet::new(),
+            fav_only: false,
             auto_update: true,
             compact_cards: false,
             reset_confirm: false,
             sort_mode: 0,
             store_filter: String::new(),
+            picker: None,
+            picker_idx: 0,
+            picker_scroll: 0,
             speedtest: speedtest::SpeedTester::default(),
             updater: update::Updater::default(),
             page: 0,
@@ -210,13 +240,37 @@ impl App {
                         a.compact_cards = v == "1";
                     }
                 }
+                Some("stream") => {
+                    if let Some(v) = parts.next() {
+                        a.hdr = v == "1";
+                    }
+                    if let Some(v) = parts.next().and_then(|x| x.parse::<usize>().ok()) {
+                        a.kb_lang = v % KB_LANGS.len();
+                    }
+                    if let Some(v) = parts.next() {
+                        a.hud_single_line = v == "1";
+                    }
+                    if let Some(v) = parts.next().and_then(|x| x.parse::<i32>().ok()) {
+                        a.hud_opacity = v.clamp(35, 95) as u8;
+                    }
+                    if let Some(v) = parts.next().and_then(|x| x.parse::<usize>().ok()) {
+                        a.deadzone = v % DEADZONES.len();
+                    }
+                }
+                Some("favorites") => {
+                    if let Some(list) = parts.next() {
+                        for id in list.split(',').filter_map(|x| x.trim().parse::<u64>().ok()) {
+                            a.favorites.insert(id);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         a
     }
     fn data(&self) -> String {
-        format!(
+        let mut out = format!(
             "settings\t{}\t{}\t{}\t{}\t{}\t{}\nui\t{}\t{}\t{}\t{}\t{}\n",
             self.prefs[0],
             self.prefs[1],
@@ -229,29 +283,52 @@ impl App {
             self.hud_size,
             self.auto_update as u8,
             self.compact_cards as u8,
-        )
+        );
+        if self.hdr || self.kb_lang != 0 || self.hud_single_line || self.hud_opacity != 90 || self.deadzone != 1 {
+            out.push_str(&format!(
+                "stream\t{}\t{}\t{}\t{}\t{}\n",
+                self.hdr as u8, self.kb_lang, self.hud_single_line as u8, self.hud_opacity, self.deadzone
+            ));
+        }
+        if !self.favorites.is_empty() {
+            let mut ids: Vec<u64> = self.favorites.iter().copied().collect();
+            ids.sort_unstable();
+            let joined = ids
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push_str(&format!("favorites\t{joined}\n"));
+        }
+        out
     }
     fn diagnostic_report(&self) -> String {
         let mut s = format!(
             "### Crownsoid Masaüstü Tanı Bilgileri\n\
              - Sürüm: v{VERSION}\n\
              - Sistem: {} ({})\n\
-             - Yayın: {} @ {}, {} Mbps\n\
+             - Yayın: {} @ {}, {} Mbps, HDR={}, Klavye={}\n\
              - Video: Codec={}, Çözücü={}, Ölçekleme={}\n\
-             - Arayüz: Gösterge={}, Konum={}, Boyut={}, Kompakt={}",
+             - Arayüz: Gösterge={}, Konum={}, Boyut={}, Stil={}, Ölü bölge={}, Kompakt={}",
             std::env::consts::OS,
             std::env::consts::ARCH,
             OPTIONS[0][self.prefs[0]],
             OPTIONS[1][self.prefs[1]],
             self.bitrate.0,
+            if self.hdr { "Açık" } else { "Kapalı" },
+            KB_LANGS[self.kb_lang],
             OPTIONS[2][self.prefs[2]],
             OPTIONS[3][self.prefs[3]],
             SCALING_MODES[self.scale_mode],
             if self.perf.enabled { "Açık" } else { "Kapalı" },
             HUD_POSITIONS[self.hud_pos],
             HUD_SIZES[self.hud_size],
+            HUD_STYLES[self.hud_single_line as usize],
+            DEADZONES[self.deadzone],
             if self.compact_cards { "Açık" } else { "Kapalı" },
         );
+        #[cfg(windows)]
+        s.push_str(&format!("\n- Codec tanılama: {}", codec_diag_line()));
         if let Some(err) = self.account.error.or(self.account.storage_error) {
             s.push_str(&format!("\n- Son hata: {err}"));
         }
@@ -284,7 +361,9 @@ impl App {
         }
         self.account.details = None;
         self.reset_confirm = false;
+        self.picker = None;
         self.store_filter.clear();
+        self.fav_only = false;
         self.page = n;
         if n <= INSTALL {
             self.account.select(n);
@@ -303,11 +382,13 @@ impl App {
     fn act(&mut self, action: Action) {
         match action {
             Action::Info(index) => {
+                self.picker = None;
                 self.selected_card = index.saturating_sub(self.offset);
                 self.account.inspect(index);
                 self.focus = CONTENT;
             }
             Action::Back => {
+                self.picker = None;
                 #[cfg(windows)]
                 {
                     self.probe = None;
@@ -365,6 +446,35 @@ impl App {
                 self.hud_size = value % HUD_SIZES.len();
                 self.save()
             }
+            Action::HudStyle(value) => {
+                self.hud_single_line = value != 0;
+                self.save()
+            }
+            Action::Hdr => {
+                self.hdr = !self.hdr;
+                self.save()
+            }
+            Action::KbLang(value) => {
+                self.kb_lang = value % KB_LANGS.len();
+                self.save()
+            }
+            Action::Deadzone(value) => {
+                self.deadzone = value % DEADZONES.len();
+                self.save()
+            }
+            Action::FavFilter => {
+                self.fav_only = !self.fav_only;
+                self.offset = 0;
+            }
+            Action::ToggleFavorite(id) => {
+                if !self.favorites.remove(&id) {
+                    self.favorites.insert(id);
+                    self.msg = "Oyun favorilere eklendi.".into();
+                } else {
+                    self.msg = "Oyun favorilerden çıkarıldı.".into();
+                }
+                self.save();
+            }
             Action::AutoUpdate => {
                 self.auto_update = !self.auto_update;
                 self.save()
@@ -394,6 +504,11 @@ impl App {
                     self.scale_mode = 0;
                     self.hud_pos = 0;
                     self.hud_size = 1;
+                    self.hud_single_line = false;
+                    self.hud_opacity = 90;
+                    self.hdr = false;
+                    self.kb_lang = 0;
+                    self.deadzone = 1;
                     self.auto_update = true;
                     self.compact_cards = false;
                     self.save();
@@ -486,25 +601,10 @@ impl App {
                 }
             }
             Action::CycleSort => {
-                self.sort_mode = (self.sort_mode + 1) % SORT_MODES.len();
-                self.offset = 0;
+                self.open_picker(Picker::Sort);
             }
             Action::CycleFilter => {
-                let stores = available_stores(self.account.view(self.page).games);
-                if stores.is_empty() {
-                    self.store_filter.clear();
-                } else if self.store_filter.is_empty() {
-                    self.store_filter = stores[0].clone();
-                } else {
-                    let pos = stores
-                        .iter()
-                        .position(|s| s.eq_ignore_ascii_case(&self.store_filter));
-                    self.store_filter = match pos {
-                        Some(idx) if idx + 1 < stores.len() => stores[idx + 1].clone(),
-                        _ => String::new(),
-                    };
-                }
-                self.offset = 0;
+                self.open_picker(Picker::Filter);
             }
             Action::SpeedTest => {
                 self.speedtest.start(self.account.session_clone());
@@ -512,6 +612,89 @@ impl App {
             }
             Action::Quit => self.quit = true,
         }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Picker {
+    Sort,
+    Filter,
+}
+pub(crate) const PICKER_VISIBLE: usize = 7;
+pub(crate) fn picker_rect(count: usize) -> (Rect, usize) {
+    let visible = count.clamp(1, PICKER_VISIBLE);
+    let w = 420.;
+    let h = 64. + visible as f32 * 44. + visible.saturating_sub(1) as f32 * 6. + 46.;
+    (Rect((1120. - w) / 2., (700. - h) / 2., w, h), visible)
+}
+impl App {
+    pub(crate) fn picker_items(&self, kind: Picker) -> Vec<(String, String, bool)> {
+        match kind {
+            Picker::Sort => SORT_MODES
+                .iter()
+                .enumerate()
+                .map(|(i, s)| ((*s).to_owned(), String::new(), i == self.sort_mode))
+                .collect(),
+            Picker::Filter => {
+                let games = self.account.view(self.page).games;
+                let mut out = vec![(
+                    "Tümü".to_owned(),
+                    games.len().to_string(),
+                    self.store_filter.is_empty(),
+                )];
+                for store in available_stores(games) {
+                    let n = games
+                        .iter()
+                        .filter(|g| g.store.trim().eq_ignore_ascii_case(&store))
+                        .count();
+                    let active = self.store_filter.eq_ignore_ascii_case(&store);
+                    out.push((store, n.to_string(), active));
+                }
+                out
+            }
+        }
+    }
+    fn open_picker(&mut self, kind: Picker) {
+        let items = self.picker_items(kind);
+        let active = items.iter().position(|(_, _, on)| *on).unwrap_or(0);
+        self.picker = Some(kind);
+        self.picker_idx = active;
+        self.picker_scroll = if active >= PICKER_VISIBLE {
+            active + 1 - PICKER_VISIBLE
+        } else {
+            0
+        };
+    }
+    fn clamp_picker_scroll(&mut self, total: usize) {
+        let visible = total.clamp(1, PICKER_VISIBLE);
+        if self.picker_idx < self.picker_scroll {
+            self.picker_scroll = self.picker_idx;
+        } else if self.picker_idx >= self.picker_scroll + visible {
+            self.picker_scroll = self.picker_idx + 1 - visible;
+        }
+        let max_scroll = total.saturating_sub(visible);
+        if self.picker_scroll > max_scroll {
+            self.picker_scroll = max_scroll;
+        }
+    }
+    fn apply_picker(&mut self) {
+        let Some(kind) = self.picker.take() else { return };
+        match kind {
+            Picker::Sort => {
+                self.sort_mode = self.picker_idx.min(SORT_MODES.len() - 1);
+            }
+            Picker::Filter => {
+                let items = self.picker_items(Picker::Filter);
+                self.store_filter = if self.picker_idx == 0 {
+                    String::new()
+                } else {
+                    items
+                        .get(self.picker_idx)
+                        .map(|(name, _, _)| name.clone())
+                        .unwrap_or_default()
+                };
+            }
+        }
+        self.offset = 0;
     }
 }
 fn available_stores(games: &[account::Game]) -> Vec<String> {
@@ -525,12 +708,21 @@ fn available_stores(games: &[account::Game]) -> Vec<String> {
     stores.sort_by_key(|s| s.to_ascii_lowercase());
     stores
 }
-fn filtered_indices(games: &[account::Game], sort_mode: usize, store_filter: &str) -> Vec<usize> {
+fn filtered_indices(
+    games: &[account::Game],
+    sort_mode: usize,
+    store_filter: &str,
+    fav_only: bool,
+    favorites: &std::collections::HashSet<u64>,
+) -> Vec<usize> {
     let f = store_filter.trim();
     let mut idx: Vec<usize> = games
         .iter()
         .enumerate()
-        .filter(|(_, g)| f.is_empty() || g.store.trim().eq_ignore_ascii_case(f))
+        .filter(|(_, g)| {
+            (f.is_empty() || g.store.trim().eq_ignore_ascii_case(f))
+                && (!fav_only || g.id.is_some_and(|id| favorites.contains(&id)))
+        })
         .map(|(i, _)| i)
         .collect();
     match sort_mode {
@@ -544,6 +736,22 @@ fn filtered_indices(games: &[account::Game], sort_mode: usize, store_filter: &st
         _ => {}
     }
     idx
+}
+#[cfg(windows)]
+fn codec_diag_line() -> &'static str {
+    static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LINE.get_or_init(|| {
+        let state = |id| match native::avcodec::check(id) {
+            Ok(_) => "Hazır",
+            Err(_) => "Yok",
+        };
+        format!(
+            "H.264: {} • H.265: {} • AV1: {}",
+            state(1),
+            state(2),
+            state(3)
+        )
+    })
 }
 #[derive(Clone, Copy)]
 enum UrlTarget {
@@ -573,6 +781,12 @@ enum Action {
     Scale(usize),
     HudPos(usize),
     HudSize(usize),
+    HudStyle(usize),
+    Hdr,
+    KbLang(usize),
+    Deadzone(usize),
+    FavFilter,
+    ToggleFavorite(u64),
     AutoUpdate,
     CompactCards,
     ClearCovers,
@@ -661,6 +875,18 @@ fn layout(a: &mut App) -> Vec<Button> {
                             false,
                         );
                     }
+                    if let Some(id) = _details.game.id {
+                        let fav = a.favorites.contains(&id);
+                        push(
+                            950.,
+                            545.,
+                            128.,
+                            50.,
+                            if fav { "★ Favoride" } else { "☆ Favori" }.into(),
+                            Action::ToggleFavorite(id),
+                            fav,
+                        );
+                    }
                     push(133., 633., 87., 42., "Çıkış".into(), Action::Quit, false);
                     return b;
                 }
@@ -674,7 +900,13 @@ fn layout(a: &mut App) -> Vec<Button> {
                 {
                     a.store_filter.clear();
                 }
-                let indices = filtered_indices(view.games, a.sort_mode, &a.store_filter);
+                let indices = filtered_indices(
+                    view.games,
+                    a.sort_mode,
+                    &a.store_filter,
+                    a.fav_only,
+                    &a.favorites,
+                );
                 let len = indices.len();
                 a.offset =
                     (a.offset / CLOUD_ROWS).min(len.saturating_sub(1) / CLOUD_ROWS) * CLOUD_ROWS;
@@ -691,21 +923,21 @@ fn layout(a: &mut App) -> Vec<Button> {
                     );
                 }
                 push(
-                    610.,
-                    46.,
-                    224.,
-                    36.,
-                    format!("Sırala: {}", SORT_MODES[a.sort_mode]),
+                    292.,
+                    96.,
+                    182.,
+                    34.,
+                    format!("Sırala: {} ▾", SORT_MODES[a.sort_mode]),
                     Action::CycleSort,
                     a.sort_mode != 0,
                 );
                 push(
-                    846.,
-                    46.,
-                    232.,
-                    36.,
+                    484.,
+                    96.,
+                    194.,
+                    34.,
                     format!(
-                        "Filtre: {}",
+                        "Mağaza: {} ▾",
                         if a.store_filter.is_empty() {
                             "Tümü"
                         } else {
@@ -714,6 +946,15 @@ fn layout(a: &mut App) -> Vec<Button> {
                     ),
                     Action::CycleFilter,
                     !a.store_filter.is_empty(),
+                );
+                push(
+                    688.,
+                    96.,
+                    122.,
+                    34.,
+                    "★ Favoriler".into(),
+                    Action::FavFilter,
+                    a.fav_only,
                 );
                 push(
                     292.,
@@ -795,22 +1036,22 @@ fn layout(a: &mut App) -> Vec<Button> {
                     for (j, &value) in FPS_ORDER.iter().enumerate() {
                         push(
                             589. + j as f32 * 118.,
-                            230.,
+                            228.,
                             110.,
-                            38.,
+                            36.,
                             OPTIONS[1][value].into(),
                             Action::Fps(value),
                             a.prefs[1] == value,
                         );
                     }
-                    push(292., 280., 382., 46., "Codec".into(), Action::Opt(2), false);
-                    push(686., 280., 382., 46., "Çözücü".into(), Action::Opt(3), false);
+                    push(292., 274., 382., 44., "Codec".into(), Action::Opt(2), false);
+                    push(686., 274., 382., 44., "Çözücü".into(), Action::Opt(3), false);
                     for (j, name) in SCALING_MODES.iter().enumerate() {
                         push(
                             768. + j as f32 * 150.,
-                            338.,
+                            328.,
                             140.,
-                            38.,
+                            36.,
                             (*name).into(),
                             Action::Scale(j),
                             a.scale_mode == j,
@@ -818,16 +1059,36 @@ fn layout(a: &mut App) -> Vec<Button> {
                     }
                     push(
                         292.,
-                        388.,
+                        374.,
+                        280.,
+                        44.,
+                        "HDR 10-bit".into(),
+                        Action::Hdr,
+                        false,
+                    );
+                    for (j, name) in KB_LANGS.iter().enumerate() {
+                        push(
+                            762. + j as f32 * 100.,
+                            378.,
+                            94.,
+                            36.,
+                            (*name).into(),
+                            Action::KbLang(j),
+                            a.kb_lang == j,
+                        );
+                    }
+                    push(
+                        292.,
+                        424.,
                         776.,
-                        84.,
+                        72.,
                         "Bağlantı hızı (bitrate)".into(),
                         Action::Bitrate,
                         false,
                     );
                     push(
                         862.,
-                        499.,
+                        512.,
                         186.,
                         44.,
                         if a.speedtest.running() {
@@ -845,7 +1106,7 @@ fn layout(a: &mut App) -> Vec<Button> {
                         292.,
                         176.,
                         776.,
-                        48.,
+                        40.,
                         "Performans göstergesi".into(),
                         Action::Overlay,
                         false,
@@ -853,9 +1114,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                     for (j, name) in HUD_POSITIONS.iter().enumerate() {
                         push(
                             589. + j as f32 * 118.,
-                            239.,
+                            225.,
                             110.,
-                            38.,
+                            34.,
                             (*name).into(),
                             Action::HudPos(j),
                             a.hud_pos == j,
@@ -864,46 +1125,68 @@ fn layout(a: &mut App) -> Vec<Button> {
                     for (j, name) in HUD_SIZES.iter().enumerate() {
                         push(
                             672. + j as f32 * 130.,
-                            297.,
+                            271.,
                             122.,
-                            38.,
+                            34.,
                             (*name).into(),
                             Action::HudSize(j),
                             a.hud_size == j,
                         );
                     }
+                    for (j, name) in HUD_STYLES.iter().enumerate() {
+                        push(
+                            768. + j as f32 * 150.,
+                            317.,
+                            140.,
+                            34.,
+                            (*name).into(),
+                            Action::HudStyle(j),
+                            a.hud_single_line == (j != 0),
+                        );
+                    }
+                    for (j, name) in DEADZONES.iter().enumerate() {
+                        push(
+                            672. + j as f32 * 130.,
+                            363.,
+                            122.,
+                            34.,
+                            (*name).into(),
+                            Action::Deadzone(j),
+                            a.deadzone == j,
+                        );
+                    }
                     push(
                         292.,
-                        350.,
+                        406.,
                         776.,
-                        48.,
+                        40.,
                         "Otomatik güncelleme denetimi".into(),
                         Action::AutoUpdate,
                         false,
                     );
                     push(
                         292.,
-                        408.,
+                        452.,
                         776.,
-                        48.,
+                        40.,
                         "Kompakt kütüphane kartları".into(),
                         Action::CompactCards,
                         false,
                     );
                     push(
                         292.,
-                        470.,
+                        498.,
                         382.,
-                        48.,
+                        42.,
                         "Kapak önbelleğini temizle".into(),
                         Action::ClearCovers,
                         false,
                     );
                     push(
                         686.,
-                        470.,
+                        498.,
                         382.,
-                        48.,
+                        42.,
                         if a.reset_confirm {
                             "Sıfırlamayı onayla"
                         } else {
@@ -1116,14 +1399,20 @@ fn paint_library(a: &App, t: &ui::Theme) {
     let font = t.regular;
     let account = a.account.view(a.page);
     let raw_list = account.games;
-    let indices = filtered_indices(raw_list, a.sort_mode, &a.store_filter);
+    let indices = filtered_indices(
+        raw_list,
+        a.sort_mode,
+        &a.store_filter,
+        a.fav_only,
+        &a.favorites,
+    );
     let status = if account.loading {
         "Eşitleniyor...".to_owned()
     } else if account.error.is_some() {
         "Eşitleme durdu".to_owned()
     } else {
         let age = account.age;
-        if !a.store_filter.is_empty() {
+        if !a.store_filter.is_empty() || a.fav_only {
             format!("{} / {} oyun  •  {} sn önce", indices.len(), raw_list.len(), age)
         } else {
             format!(
@@ -1150,6 +1439,11 @@ fn paint_library(a: &App, t: &ui::Theme) {
             ("Liste yükleniyor", "Boosteroid oyunları alınıyor...")
         } else if account.error.is_some() {
             ("Kütüphane yüklenemedi", "Ayrıntıları aşağıda görebilirsin.")
+        } else if a.fav_only {
+            (
+                "Henüz favori oyun yok",
+                "Bir oyunun ayrıntı ekranından favorilere ekleyebilirsin.",
+            )
         } else if !a.store_filter.is_empty() {
             (
                 "Filtreyle eşleşen oyun yok",
@@ -1239,6 +1533,9 @@ fn paint_library(a: &App, t: &ui::Theme) {
                 13.5,
                 if selected { MINT } else { DIM },
             );
+            if game.id.is_some_and(|id| a.favorites.contains(&id)) {
+                label(t.bold, "★", x + w - 48., y + chev_y + 4., 17., MINT);
+            }
             label(
                 t.bold,
                 "›",
@@ -1300,6 +1597,9 @@ fn paint_library(a: &App, t: &ui::Theme) {
                 13.5,
                 if selected { MINT } else { DIM },
             );
+            if game.id.is_some_and(|id| a.favorites.contains(&id)) {
+                label(t.bold, "★", x + w - 48., y + chev_y + 4., 17., MINT);
+            }
             label(
                 t.bold,
                 "›",
@@ -1384,7 +1684,7 @@ fn main() -> std::io::Result<()> {
         SetExitKey(0);
         let bytes = include_bytes!("../assets/font.ttf");
         let mut points: Vec<i32> = (32..127)
-            .chain("çğıöşüÇĞİÖŞÜ×’•›—…©".chars().map(|c| c as i32))
+            .chain("çğıöşüÇĞİÖŞÜ×’•›—…©→▾✓★☆".chars().map(|c| c as i32))
             .collect();
         let regular = LoadFontFromMemory(
             c".ttf".as_ptr(),
@@ -1432,6 +1732,11 @@ fn main() -> std::io::Result<()> {
                             a.scale_mode == 1,
                             a.hud_pos,
                             a.hud_size,
+                            a.hud_single_line,
+                            a.hud_opacity,
+                            a.hdr,
+                            a.kb_lang,
+                            deadzone_threshold(a.deadzone),
                         ));
                     } else if !a.account.connected() {
                         a.launch = None;
@@ -1474,7 +1779,7 @@ fn main() -> std::io::Result<()> {
             });
             if let Some(i) = hit.filter(|&i| click && matches!(buttons[i].2, Action::Bitrate)) {
                 a.focus = i;
-                let track_y = buttons[i].0 .1 + 48.;
+                let track_y = buttons[i].0 .1 + 44.;
                 dragging = ((mouse.1 - offset.1) / z - track_y).abs() <= 18.;
             }
             if dragging {
@@ -1520,14 +1825,74 @@ fn main() -> std::io::Result<()> {
                         (0., y.signum())
                     };
                     next = GetTime()
-                        + if matches!(buttons[a.focus].2, Action::Bitrate) && dir.0 != 0. {
+                        + if a.picker.is_none()
+                            && matches!(buttons[a.focus].2, Action::Bitrate)
+                            && dir.0 != 0.
+                        {
                             0.06
                         } else {
                             0.19
                         };
                 }
             }
-            if !dragging {
+            let mut picker_event = false;
+            if let Some(kind) = a.picker {
+                picker_event = true;
+                let items = a.picker_items(kind);
+                let total = items.len();
+                let (mrect, visible) = picker_rect(total);
+                let mx = (mouse.0 - offset.0) / z;
+                let my = (mouse.1 - offset.1) / z;
+                let row_hit = (0..visible).find(|&r| {
+                    let ry = mrect.1 + 64. + r as f32 * 50.;
+                    mx >= mrect.0 + 18.
+                        && mx < mrect.0 + mrect.2 - 18.
+                        && my >= ry
+                        && my < ry + 44.
+                });
+                if total > 0 {
+                    if wheel != 0. {
+                        let step = -wheel.signum() as isize;
+                        a.picker_idx = (a.picker_idx as isize + step)
+                            .clamp(0, total as isize - 1) as usize;
+                        a.clamp_picker_scroll(total);
+                    }
+                    if mouse.0 != prev.0 || mouse.1 != prev.1 {
+                        if let Some(r) = row_hit {
+                            let idx = (a.picker_scroll + r).min(total - 1);
+                            a.picker_idx = idx;
+                        }
+                    }
+                    if dir.1 < 0. {
+                        a.picker_idx = if a.picker_idx == 0 {
+                            total - 1
+                        } else {
+                            a.picker_idx - 1
+                        };
+                        a.clamp_picker_scroll(total);
+                    } else if dir.1 > 0. {
+                        a.picker_idx = (a.picker_idx + 1) % total;
+                        a.clamp_picker_scroll(total);
+                    }
+                }
+                if pressed(256, 6) || IsMouseButtonPressed(1) {
+                    a.picker = None;
+                } else if click {
+                    if let Some(r) = row_hit {
+                        a.picker_idx = (a.picker_scroll + r).min(total.saturating_sub(1));
+                        a.apply_picker();
+                    } else if mx < mrect.0
+                        || mx >= mrect.0 + mrect.2
+                        || my < mrect.1
+                        || my >= mrect.1 + mrect.3
+                    {
+                        a.picker = None;
+                    }
+                } else if pressed(257, 7) {
+                    a.apply_picker();
+                }
+            }
+            if !picker_event && !dragging {
                 if matches!(buttons[a.focus].2, Action::Bitrate) && dir.1 == 0. {
                     let repeat = IsKeyPressedRepeat(262) as i8 - IsKeyPressedRepeat(263) as i8;
                     let held = pad.map_or(0, |g| {
@@ -1577,12 +1942,12 @@ fn main() -> std::io::Result<()> {
             if IsKeyPressed(300) {
                 a.act(Action::Full)
             }
-            if a.page <= INSTALL && a.account.details.is_none() && wheel != 0. {
+            if !picker_event && a.page <= INSTALL && a.account.details.is_none() && wheel != 0. {
                 a.act(Action::Scroll(
                     (-wheel.signum() as isize) * CLOUD_ROWS as isize,
                 ))
             }
-            if a.page == SETTINGS {
+            if !picker_event && a.page == SETTINGS {
                 if pad.is_some_and(|g| IsGamepadButtonPressed(g, 9)) && a.settings_tab > 0 {
                     a.act(Action::SettingsTab(a.settings_tab - 1));
                 } else if pad.is_some_and(|g| IsGamepadButtonPressed(g, 11))
@@ -1591,17 +1956,20 @@ fn main() -> std::io::Result<()> {
                     a.act(Action::SettingsTab(a.settings_tab + 1));
                 }
             }
-            if pressed(256, 6) || IsMouseButtonPressed(1) {
-                if a.account.details.is_some() {
-                    a.act(Action::Back)
-                } else {
-                    a.focus = a.page;
-                }
-            } else if pressed(257, 7) || (click && hit.is_some()) {
-                if a.account.details.is_none() && matches!(action,Action::Page(n) if n==a.page) {
-                    a.focus = CONTENT
-                } else {
-                    a.act(action)
+            if !picker_event {
+                if pressed(256, 6) || IsMouseButtonPressed(1) {
+                    if a.account.details.is_some() {
+                        a.act(Action::Back)
+                    } else {
+                        a.focus = a.page;
+                    }
+                } else if pressed(257, 7) || (click && hit.is_some()) {
+                    if a.account.details.is_none() && matches!(action,Action::Page(n) if n==a.page)
+                    {
+                        a.focus = CONTENT
+                    } else {
+                        a.act(action)
+                    }
                 }
             }
         }
@@ -1866,11 +2234,36 @@ fn sort_and_filter_games() {
         g(3, "cyberpunk", "steam"),
     ];
     assert_eq!(available_stores(&list), vec!["Epic", "Steam"]);
-    assert_eq!(filtered_indices(&list, 0, ""), vec![0, 1, 2]);
-    assert_eq!(filtered_indices(&list, 1, ""), vec![1, 2, 0]);
-    assert_eq!(filtered_indices(&list, 2, ""), vec![0, 2, 1]);
-    assert_eq!(filtered_indices(&list, 1, "Steam"), vec![1, 2]);
-    assert_eq!(filtered_indices(&list, 0, "EPIC"), vec![0]);
+    let empty = std::collections::HashSet::new();
+    assert_eq!(filtered_indices(&list, 0, "", false, &empty), vec![0, 1, 2]);
+    assert_eq!(filtered_indices(&list, 1, "", false, &empty), vec![1, 2, 0]);
+    assert_eq!(filtered_indices(&list, 2, "", false, &empty), vec![0, 2, 1]);
+    assert_eq!(filtered_indices(&list, 1, "Steam", false, &empty), vec![1, 2]);
+    assert_eq!(filtered_indices(&list, 0, "EPIC", false, &empty), vec![0]);
+    let mut favs = std::collections::HashSet::new();
+    favs.insert(3);
+    assert_eq!(filtered_indices(&list, 0, "", true, &favs), vec![2]);
+}
+#[test]
+fn favorites_and_boosteroid_stream_prefs_round_trip() {
+    let mut a = App::default();
+    a.hdr = true;
+    a.kb_lang = 1;
+    a.deadzone = 2;
+    a.hud_single_line = true;
+    a.hud_opacity = 70;
+    a.favorites.insert(42);
+    a.favorites.insert(7);
+    let parsed = App::parse(&a.data());
+    assert!(parsed.hdr);
+    assert_eq!(parsed.kb_lang, 1);
+    assert_eq!(parsed.deadzone, 2);
+    assert!((deadzone_threshold(parsed.deadzone) - 0.16).abs() < 0.001);
+    assert!(parsed.hud_single_line);
+    assert_eq!(parsed.hud_opacity, 70);
+    assert!(parsed.favorites.contains(&42));
+    assert!(parsed.favorites.contains(&7));
+    assert_eq!(parsed.favorites.len(), 2);
 }
 #[test]
 fn connected_library_buttons_reachable_without_overlap() {
@@ -1911,4 +2304,36 @@ fn connected_library_buttons_reachable_without_overlap() {
     }
     assert!(b.iter().any(|x| matches!(x.2, Action::CycleSort)));
     assert!(b.iter().any(|x| matches!(x.2, Action::CycleFilter)));
+}
+#[test]
+fn picker_modal_selects_sort_and_store_and_cancels() {
+    let sample = vec![
+        account::Game { id: Some(1), name: "Zelda".into(), store: "Epic".into(), ..Default::default() },
+        account::Game { id: Some(2), name: "Apex".into(), store: "Steam".into(), ..Default::default() },
+        account::Game { id: Some(3), name: "Baldur".into(), store: "Steam".into(), ..Default::default() },
+    ];
+    let mut a = App::default();
+    a.account = account::Account::test_connected(sample);
+    a.go(MY);
+    a.act(Action::CycleSort);
+    assert_eq!(a.picker, Some(Picker::Sort));
+    assert_eq!(a.picker_idx, 0);
+    a.picker_idx = 2;
+    a.apply_picker();
+    assert_eq!(a.picker, None);
+    assert_eq!(a.sort_mode, 2);
+
+    a.act(Action::CycleFilter);
+    assert_eq!(a.picker, Some(Picker::Filter));
+    let items = a.picker_items(Picker::Filter);
+    assert_eq!(items.len(), 3);
+    assert_eq!((items[0].0.as_str(), items[0].1.as_str(), items[0].2), ("Tümü", "3", true));
+    assert_eq!((items[2].0.as_str(), items[2].1.as_str()), ("Steam", "2"));
+    a.picker_idx = 2;
+    a.apply_picker();
+    assert_eq!(a.store_filter, "Steam");
+    a.act(Action::CycleFilter);
+    assert_eq!(a.picker_idx, 2);
+    a.picker = None;
+    assert_eq!(a.store_filter, "Steam");
 }

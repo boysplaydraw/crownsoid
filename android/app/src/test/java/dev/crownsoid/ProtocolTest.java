@@ -498,6 +498,52 @@ public class ProtocolTest {
         assertEquals(1,MainActivity.filterAndSortGames(src,"isik","steam",0).size());
         assertEquals(0,MainActivity.filterAndSortGames(src,"isik","epic",0).size());
     }
+    @Test public void codecDiagnosticsAndSessionLogSanitization(){
+        assertTrue(CodecDiagnostics.isHardwareName("c2.qti.avc.decoder"));
+        assertTrue(CodecDiagnostics.isHardwareName("OMX.qcom.video.decoder.hevc"));
+        assertFalse(CodecDiagnostics.isHardwareName("c2.android.av1-dav1d.decoder"));
+        assertFalse(CodecDiagnostics.isHardwareName("OMX.google.h264.decoder"));
+        assertEquals("Hazır (Donanım)",CodecDiagnostics.classifyDecoder("c2.qti.avc.decoder",true,true));
+        assertEquals("Yazılım",CodecDiagnostics.classifyDecoder("c2.android.av1.decoder",false,true));
+        assertEquals("Desteklenmiyor",CodecDiagnostics.classifyDecoder("",false,false));
+
+        String raw="GET /ws?sessionId=abc123&token=secret99 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.x.y sig=deadbeef";
+        String clean=SessionLog.sanitize(raw);
+        assertFalse(clean.contains("abc123"));
+        assertFalse(clean.contains("secret99"));
+        assertFalse(clean.contains("eyJhbGci"));
+        assertFalse(clean.contains("deadbeef"));
+        assertTrue(clean.contains("[GİZLİ]"));
+    }
+    @Test public void streamControlUrlAndStatusSupportLangAndHdr(){
+        Launch t=new Launch(null,42);
+        t.host="edge.boosteroid.com";
+        t.query="sessionId=s1";
+        String trUrl=Stream.controlUrl(t,1920,1080,60,"H265","tr");
+        assertTrue(trUrl.contains("&lang=tr&"));
+        assertTrue(trUrl.contains("&codec=h265"));
+        assertTrue(Stream.controlUrl(t,1920,1080,60,"H264","bad!").contains("&lang=en&"));
+
+        java.util.List<String> sent=new java.util.ArrayList<>();
+        okhttp3.WebSocket ws=(okhttp3.WebSocket)java.lang.reflect.Proxy.newProxyInstance(
+            getClass().getClassLoader(),new Class<?>[]{okhttp3.WebSocket.class},(u,m,a)->{
+                if("send".equals(m.getName()))sent.add((String)a[0]);
+                return true;
+            });
+        Stream.sendStatus(ws,120,40,"H265",true,1055);
+        assertEquals(3,sent.size());
+        assertTrue(sent.get(0).contains("\"code\":1055"));
+        assertTrue(sent.get(1).contains("\"hdr\":true"));
+        assertTrue(sent.get(1).contains("\"codec\":\"h265\""));
+
+        java.util.List<org.json.JSONObject> games=java.util.Arrays.asList(
+            obj("id",10L,"name","Alpha"),
+            obj("id",20L,"name","Beta"));
+        java.util.Set<String> favs=new java.util.HashSet<>(java.util.Collections.singletonList("20"));
+        java.util.List<org.json.JSONObject> onlyFav=MainActivity.filterFavorites(games,favs);
+        assertEquals(1,onlyFav.size());
+        assertEquals("Beta",onlyFav.get(0).optString("name"));
+    }
     @Test public void speedTestValidatesAndParsesGateways(){
         assertTrue(SpeedTest.isBoosteroidHost("cloud.boosteroid.com"));
         assertTrue(SpeedTest.isBoosteroidHost("eu-west-1.boosteroid.com"));
@@ -517,5 +563,16 @@ public class ProtocolTest {
         assertEquals("İyi",SpeedTest.qualityForMs(45)[0]);
         assertEquals("Orta",SpeedTest.qualityForMs(85)[0]);
         assertEquals("Yüksek gecikme",SpeedTest.qualityForMs(150)[0]);
+    }
+    @Test public void streamParsesRumbleCommands(){
+        int[] f=Stream.parseRumble(obj("type","controller","action","vibrate","strongMagnitude",0.5,"weakMagnitude",1.0));
+        assertNotNull(f);
+        assertEquals(128,f[0]);
+        assertEquals(255,f[1]);
+        int[] n=Stream.parseRumble(obj("type","controller","action","rumble","data",obj("largeMotor",180,"smallMotor",64)));
+        assertNotNull(n);
+        assertEquals(180,n[0]);
+        assertEquals(64,n[1]);
+        assertNull(Stream.parseRumble(obj("type","controller","action","connected")));
     }
 }

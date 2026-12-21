@@ -283,7 +283,9 @@ fn heading(a: &App, t: &Theme) {
         _ => "",
     };
     label(t.bold, TABS[a.page], 292., 43., 38., WHITE);
-    label(t.regular, desc, 293., 96., 17., DIM);
+    if !(a.page <= INSTALL && a.account.connected()) {
+        label(t.regular, desc, 293., 96., 17., DIM);
+    }
 }
 fn hero(a: &App, t: &Theme) {
     let auth = a.page == ACCOUNT;
@@ -528,7 +530,7 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
             MINT,
         );
         let pos = a.bitrate.x();
-        let cy = y + 48.;
+        let cy = y + 44.;
         surface(
             Rect(TRACK_LEFT, cy - 2., TRACK_RIGHT - TRACK_LEFT, 4.),
             2.,
@@ -541,12 +543,16 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
             DrawCircle(pos.round() as i32, cy as i32, 12., rgb(0x1b4b44));
             DrawCircle(pos.round() as i32, cy as i32, 8., rgb(MINT));
         }
-        small(t.regular, &MIN_MBPS.to_string(), TRACK_LEFT - 3., y + 60.);
-        small(t.regular, &MAX_MBPS.to_string(), TRACK_RIGHT - 20., y + 60.);
+        small(t.regular, &MIN_MBPS.to_string(), TRACK_LEFT - 3., y + 53.);
+        small(t.regular, &MAX_MBPS.to_string(), TRACK_RIGHT - 20., y + 53.);
         return;
     }
     if matches!(act, Action::Overlay) {
         draw_switch(t, *r, s, a.perf.enabled);
+        return;
+    }
+    if matches!(act, Action::Hdr) {
+        draw_switch(t, *r, s, a.hdr);
         return;
     }
     if matches!(act, Action::AutoUpdate) {
@@ -595,12 +601,14 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
 fn draw_settings_panels(a: &App, t: &Theme) {
     match a.settings_tab {
         0 => {
-            bordered(Rect(292., 226., 776., 46.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Kare hızı", 315., 239., 19., WHITE);
-            bordered(Rect(292., 334., 776., 46.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Görüntü ölçekleme", 315., 347., 19., WHITE);
-            bordered(Rect(292., 482., 776., 78.), 12., CARD, BORDER, 1.);
-            label(t.bold, "Boosteroid Sunucu MS Testi", 314., 494., 17., WHITE);
+            bordered(Rect(292., 224., 776., 44.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Kare hızı", 315., 236., 18.5, WHITE);
+            bordered(Rect(292., 324., 776., 44.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Görüntü ölçekleme", 315., 336., 18.5, WHITE);
+            bordered(Rect(584., 374., 484., 44.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Klavye dili", 604., 386., 18.5, WHITE);
+            bordered(Rect(292., 502., 776., 64.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Boosteroid Sunucu MS Testi", 314., 510., 16., WHITE);
             let sum_color = match a.speedtest.state {
                 speedtest::SpeedState::Done(_) => MINT,
                 speedtest::SpeedState::Error(_) => 0xffbd88,
@@ -608,26 +616,30 @@ fn draw_settings_panels(a: &App, t: &Theme) {
             };
             label(
                 t.regular,
-                &fit(t.regular, &a.speedtest.summary_line(), 15., 530.),
+                &fit(t.regular, &a.speedtest.summary_line(), 14.5, 530.),
                 314.,
-                518.,
-                15.,
+                530.,
+                14.5,
                 sum_color,
             );
             label(
                 t.regular,
-                &fit(t.regular, &a.speedtest.detail_line(), 13.5, 530.),
+                &fit(t.regular, &a.speedtest.detail_line(), 12.5, 530.),
                 314.,
-                538.,
-                13.5,
+                547.,
+                12.5,
                 MUTED,
             );
         }
         1 => {
-            bordered(Rect(292., 234., 776., 48.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Gösterge konumu", 315., 248., 19., WHITE);
-            bordered(Rect(292., 292., 776., 48.), 10., CARD, BORDER, 1.);
-            label(t.bold, "Gösterge boyutu", 315., 306., 19., WHITE);
+            bordered(Rect(292., 222., 776., 40.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Gösterge konumu", 315., 232., 18., WHITE);
+            bordered(Rect(292., 268., 776., 40.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Gösterge boyutu", 315., 278., 18., WHITE);
+            bordered(Rect(292., 314., 776., 40.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Gösterge stili", 315., 324., 18., WHITE);
+            bordered(Rect(292., 360., 776., 40.), 10., CARD, BORDER, 1.);
+            label(t.bold, "Analog ölü bölge", 315., 370., 18., WHITE);
         }
         2 => {
             bordered(Rect(292., 176., 776., 84.), 12., CARD, BORDER, 1.);
@@ -752,6 +764,14 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     MUTED,
                 );
             }
+            label(
+                t.regular,
+                "v0.1.15: Sırala/Filtre, Favoriler, HDR, Klavye dili, Tek satır HUD, Ölü bölge, Start+R3 fare, F12 görüntü.",
+                294.,
+                554.,
+                13.,
+                MUTED,
+            );
         }
     }
 }
@@ -803,6 +823,113 @@ pub fn paint(a: &App, b: &[Button], t: &Theme) {
         line(right - 16., y + 10., right - 16., y + 30., 1., BORDER);
         label(t.bold, &target, right, y + 10., 17., SUB);
     }
+    if a.picker.is_some() {
+        draw_picker_modal(a, t);
+    }
+}
+fn draw_picker_modal(a: &App, t: &Theme) {
+    let Some(kind) = a.picker else { return };
+    let items = a.picker_items(kind);
+    let total = items.len();
+    let (r, visible) = crate::picker_rect(total);
+    unsafe { DrawRectangle(0, 0, 1120, 700, 0xaa04070d) }
+    bordered(r, 14., CARD, MINT, 1.8);
+    let title = match kind {
+        crate::Picker::Sort => "Sıralama seç",
+        crate::Picker::Filter => "Mağaza filtresi",
+    };
+    label(t.bold, title, r.0 + 22., r.1 + 19., 21., WHITE);
+    if total > visible {
+        let range = format!(
+            "{}–{} / {}",
+            a.picker_scroll + 1,
+            (a.picker_scroll + visible).min(total),
+            total
+        );
+        label(
+            t.regular,
+            &range,
+            r.0 + r.2 - 22. - width(t.regular, &range, 14.),
+            r.1 + 24.,
+            14.,
+            MUTED,
+        );
+    }
+    for (row, idx) in (a.picker_scroll..(a.picker_scroll + visible).min(total)).enumerate() {
+        let (name, count, active) = &items[idx];
+        let focused = idx == a.picker_idx;
+        let rr = Rect(r.0 + 18., r.1 + 64. + row as f32 * 50., r.2 - 36., 44.);
+        bordered(
+            rr,
+            10.,
+            if focused {
+                CARD_HI
+            } else if *active {
+                ACCENT_BG
+            } else {
+                0x0c131c
+            },
+            if focused {
+                MINT
+            } else if *active {
+                0x1f5950
+            } else {
+                BORDER
+            },
+            if focused { 1.8 } else { 1. },
+        );
+        let mark_inset = if *active {
+            label(t.bold, "✓", rr.0 + 14., rr.1 + 12., 18., MINT);
+            36.
+        } else {
+            16.
+        };
+        let badge_w = if count.is_empty() {
+            0.
+        } else {
+            width(t.bold, count, 13.) + 18.
+        };
+        label(
+            if *active || focused { t.bold } else { t.regular },
+            &fit(t.regular, name, 17., rr.2 - mark_inset - badge_w - 22.),
+            rr.0 + mark_inset,
+            rr.1 + 12.,
+            17.,
+            if *active || focused { MINT } else { WHITE },
+        );
+        if !count.is_empty() {
+            let bx = rr.0 + rr.2 - badge_w - 12.;
+            bordered(
+                Rect(bx, rr.1 + 10., badge_w, 24.),
+                6.,
+                if focused || *active { ACCENT_BG } else { 0x182435 },
+                if focused || *active { 0x1f5950 } else { BORDER },
+                1.,
+            );
+            label(
+                t.bold,
+                count,
+                bx + 9.,
+                rr.1 + 15.,
+                13.,
+                if focused || *active { MINT } else { DIM },
+            );
+        }
+    }
+    let hint = if a.gamepad {
+        "D-pad Gez  •  A Seç  •  B Kapat"
+    } else {
+        "Yukarı/Aşağı Gez  •  Enter Seç  •  Esc Kapat"
+    };
+    let hw = width(t.regular, hint, 13.5);
+    label(
+        t.regular,
+        hint,
+        r.0 + (r.2 - hw) / 2.,
+        r.1 + r.3 - 30.,
+        13.5,
+        MUTED,
+    );
 }
 
 pub fn fit(font: Font, text: &str, size: f32, max: f32) -> String {

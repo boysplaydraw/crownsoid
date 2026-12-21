@@ -28,6 +28,9 @@ extern "C" {
     fn play_message(s: *mut u8) -> i32;
     fn media_hid_pop(kind: *mut i32, a: *mut i32, b: *mut i32, c: *mut i32) -> i32;
     fn media_set_stats(fps: i32, kbps: i32, loss_pct: i32);
+    fn media_set_input_opts(deadzone: i32, rumble_on: i32);
+    fn media_rumble(large_motor: i32, small_motor: i32);
+    pub fn media_toast(s: *const u8, len: i32, duration_ms: i32);
     fn tls_last_error() -> i32;
     fn api_http_request(
         path: *const i8,
@@ -227,15 +230,17 @@ fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&s
     serde_json::from_slice(&buf[..got as usize]).map_err(|_| String::from("WebRTC yanıtı okunamadı."))
 }
 
-fn control_path(query: &str, w: u32, h: u32, fps: u32) -> String {
+fn control_path(query: &str, w: u32, h: u32, fps: u32, kb_lang: u8) -> String {
+    let lang = kb_lang_code(kb_lang);
     format!(
-        "/?{query}&x={w}&y={h}&lang=en&refreshRate={fps}\
+        "/?{query}&x={w}&y={h}&lang={lang}&refreshRate={fps}\
          &rtcEngine=webrtc&clientType=web&devType=desktop&os=win&rtcAudio=pcm"
     )
 }
 
-fn send_status(ws: &WsClient, fps: u32, mbps: u32) -> PResult<()> {
-    ws.send_text(r#"{"type":"keyboard","action":"language","code":1033}"#).map_err(String::from)?;
+fn send_status(ws: &WsClient, fps: u32, mbps: u32, kb_lang: u8) -> PResult<()> {
+    let code = kb_lang_win(kb_lang);
+    ws.send_text(&json!({"type":"keyboard","action":"language","code":code}).to_string()).map_err(String::from)?;
     let params = json!({
         "type": "stream",
         "action": "status",
@@ -279,11 +284,12 @@ struct Controls {
     visible: bool,
     w: f32,
     h: f32,
+    last_wheel: u32,
 }
 
 impl Controls {
     fn new(w: u32, h: u32) -> Self {
-        Self { pad: None, last: [0; 13], reset: false, x: 0.5, y: 0.5, visible: true, w: w as f32, h: h as f32 }
+        Self { pad: None, last: [0; 13], reset: false, x: 0.5, y: 0.5, visible: true, w: w as f32, h: h as f32, last_wheel: 0 }
     }
     fn update(&mut self, p: [u8; 13], ws: &WsClient, cmd: &mut u32) -> PResult<()> {
         if let Some(id) = self.pad {
@@ -319,8 +325,12 @@ impl Controls {
             self.reset = false;
         }
         if p[0] == 2 {
-            let dx = (p[4] as i32 - 128) / 8;
-            let dy = (p[5] as i32 - 128) / 8;
+            let ldx = (p[4] as i32 - 128) / 8;
+            let ldy = (p[5] as i32 - 128) / 8;
+            let rdx = (p[7] as i32 - 128) / 8;
+            let rdy = (p[8] as i32 - 128) / 8;
+            let dx = if rdx.abs() >= ldx.abs() { rdx } else { ldx };
+            let dy = if rdy.abs() >= ldy.abs() { rdy } else { ldy };
             if dx != 0 || dy != 0 {
                 self.x = (self.x + dx as f32 / self.w.max(1.0)).clamp(0.0, 1.0);
                 self.y = (self.y + dy as f32 / self.h.max(1.0)).clamp(0.0, 1.0);
@@ -329,6 +339,11 @@ impl Controls {
                     json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":dx,"offsetY":dy,"isVisible":self.visible}),
                     cmd,
                 )?;
+            }
+            if (p[10] & (4 | 8)) != 0 && elapsed(self.last_wheel) >= 120 {
+                let delta_y = if p[10] & 4 != 0 { 120 } else { -120 };
+                send_cmd(ws, json!({"type":"mouse","action":"wheel","deltaY":delta_y}), cmd)?;
+                self.last_wheel = now();
             }
         }
         for i in 0..2 {
@@ -559,7 +574,7 @@ fn send_dtls_outputs(udp_fd: i32, ip: u32, port: u16, turn: Option<&TurnAlloc>, 
 }
 
 fn terminate_native(t: &Ticket) -> PResult<()> {
-    let path = control_path(&t.query, 1280, 720, 30);
+    let path = control_path(&t.query, 1280, 720, 30, 0);
     let mut conn = open_control_ws(&t.host, &path)?;
     let start = now();
     let mut status_sent_at: Option<u32> = None;
@@ -568,7 +583,7 @@ fn terminate_native(t: &Ticket) -> PResult<()> {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 match (v["type"].as_str(), v["action"].as_str()) {
                     (Some("stream"), Some("getstatus")) => {
-                        send_status(&conn.ws, 30, 15)?;
+                        send_status(&conn.ws, 30, 15, 0)?;
                         status_sent_at = Some(now());
                     }
                     (Some("settings"), Some("webrtc")) => {
@@ -600,7 +615,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
     let mbps = (s.mbps.clamp(10, 35)) as u32;
 
     note("[4/5] Yayın kontrol kanalına bağlanılıyor…");
-    let path = control_path(&t.query, w, h, fps);
+    let path = control_path(&t.query, w, h, fps, s.kb_lang);
     let mut conn = open_control_ws(&t.host, &path)?;
     let start = now();
     loop {
@@ -611,7 +626,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
         if let Some(text) = conn.ws.poll_text().map_err(String::from)? {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 match (v["type"].as_str(), v["action"].as_str()) {
-                    (Some("stream"), Some("getstatus")) => send_status(&conn.ws, fps, mbps)?,
+                    (Some("stream"), Some("getstatus")) => send_status(&conn.ws, fps, mbps, s.kb_lang)?,
                     (Some("settings"), Some("webrtc")) => break,
                     _ => {}
                 }
@@ -892,6 +907,11 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                                 (Some("cursor"), _) => {
                                     if let Some(vis) = v["isVisible"].as_bool() {
                                         controls.visible = vis;
+                                    }
+                                }
+                                (Some("controller"), _) => {
+                                    if let Some((lg, sm)) = parse_rumble_cmd(&v) {
+                                        unsafe { media_rumble(lg as i32, sm as i32); }
                                     }
                                 }
                                 _ => {}
@@ -1202,7 +1222,8 @@ pub struct Job {
     pub ended_ok: bool,
 }
 pub fn start(s: &Session, game: Game) -> Result<(), i32> {
-    let hwdec = s.hwdec as i32;
+    unsafe { media_set_input_opts(deadzone_radius(s.deadzone), s.rumble as i32); }
+    let hwdec = if s.hwdec == 1 { if s.res == 1 { 2 } else { 1 } } else { 0 };
     let p = Box::into_raw(Box::new(Job { s: s.clone(), kind: JobKind::Play(game), result: String::new(), ended_ok: false }));
     let rc = unsafe { play_start(p, hwdec) };
     if rc <= 0 {
@@ -1211,6 +1232,15 @@ pub fn start(s: &Session, game: Game) -> Result<(), i32> {
     } else {
         Ok(())
     }
+}
+pub fn set_input_opts(deadzone: u8, rumble: u8) {
+    unsafe { media_set_input_opts(deadzone_radius(deadzone), rumble as i32); }
+}
+pub fn stop_rumble() {
+    unsafe { media_rumble(0, 0); }
+}
+pub fn toast(msg: &str) {
+    unsafe { media_toast(msg.as_ptr(), msg.len() as i32, 2200); }
 }
 pub fn start_end(s: &Session, active: Active) -> Result<(), i32> {
     let p = Box::into_raw(Box::new(Job { s: s.clone(), kind: JobKind::End(active), result: String::new(), ended_ok: false }));

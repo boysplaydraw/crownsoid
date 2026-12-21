@@ -166,7 +166,7 @@ static void run_ui_http_once(void) {
     int t=-1,c=-1,r=-1,code=0;
     job.code=job.len=0;
     if(http<0)goto finish;
-    const char *ua=job.github?"Crownsoid-PS4/0.1.14":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
+    const char *ua=job.github?"Crownsoid-PS4/0.1.15":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
     t=sceHttpCreateTemplate(http,ua,ORBIS_HTTP_VERSION_1_1,0);
     if(t<0)goto finish;
     // Keep system TLS verification enabled, and never forward account headers.
@@ -623,11 +623,13 @@ void text_run(int x,int y,int size,int bold,int max_width,uint32_t rgb,const uin
 }
 
 extern void ps4_hwdec_frame_done(void);
+extern void ps4_hwdec_poll_submit(void);
 void present(void){ps4_hwdec_frame_done();SDL_UpdateWindowSurface(window);}
 #include "net_ps4.c"
 #include "hid_ps4.c"
 #include "media.c"
 int event(void){
+    ps4_hwdec_poll_submit();
     SDL_Event ev;
     while(SDL_PollEvent(&ev)){
         if(ev.type==SDL_QUIT)return 100;
@@ -690,7 +692,7 @@ int main(int argc,char **argv){
     hid_init();
     network_init();
     int rc=crown_main();
-    if(player){play_stop(0);while(!play_poll())pause_ms(10);}
+    if(player){play_stop(0);while(!play_poll()){ps4_hwdec_poll_submit();pause_ms(10);}}
     SDL_AtomicSet(&job.stop,1);
     if(job.thread){SDL_WaitThread(job.thread,NULL);job.thread=NULL;}
     hid_shutdown();

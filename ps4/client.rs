@@ -74,15 +74,84 @@ fn qr_url(url:&str)->Option<QrCode>{
     QrCode::encode_text(url,QrCodeEcc::Medium).ok()
 }
 #[derive(Clone)]
-struct Session {auth:String,extra:String,refresh:String,res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,auto_update:u8,last:Option<Active>}
+struct Session {
+    auth:String,extra:String,refresh:String,
+    res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,auto_update:u8,
+    kb_lang:u8,deadzone:u8,rumble:u8,diag_log:u8,
+    favorites:Vec<u64>,
+    last:Option<Active>,
+}
 impl Default for Session{
     fn default()->Self{
-        Self{auth:String::new(),extra:String::new(),refresh:String::new(),res:0,fps:0,mbps:15,hwdec:0,hud:0,auto_update:1,last:None}
+        Self{
+            auth:String::new(),extra:String::new(),refresh:String::new(),
+            res:0,fps:0,mbps:15,hwdec:0,hud:0,auto_update:1,
+            kb_lang:0,deadzone:1,rumble:1,diag_log:1,
+            favorites:Vec::new(),
+            last:None,
+        }
     }
 }
 fn res_name(r:u8)->&'static str{if r==1{"1920x1080"}else{"1280x720 (Önerilen)"}}
 fn fps_name(f:u8)->&'static str{if f==1{"30 FPS"}else{"60 FPS"}}
 fn dec_name(hwdec:u8)->&'static str{if hwdec==1{"Donanım (Videodec2 • Deneysel)"}else{"Yazılım (OpenH264 + SSE2 • Önerilen)"}}
+fn hud_name(hud:u8)->&'static str{match hud{1=>"Ayrıntılı",2=>"Tek satır",_=>"Kapalı"}}
+fn kb_lang_name(lang:u8)->&'static str{match lang{1=>"Türkçe Q (1055)",2=>"Deutsch (1031)",_=>"EN-US (1033)"}}
+fn kb_lang_code(lang:u8)->&'static str{match lang{1=>"tr",2=>"de",_=>"en"}}
+fn kb_lang_win(lang:u8)->u32{match lang{1=>1055,2=>1031,_=>1033}}
+fn deadzone_name(dz:u8)->&'static str{match dz{0=>"Dar (8)",2=>"Geniş (22)",_=>"Normal (14)"}}
+fn deadzone_radius(dz:u8)->i32{match dz{0=>8,2=>22,_=>14}}
+fn toggle_favorite(favs:&mut Vec<u64>,id:u64)->bool{
+    if id==0{return false}
+    if let Some(pos)=favs.iter().position(|&x|x==id){
+        favs.remove(pos);
+        false
+    }else{
+        if favs.len()>=64{favs.remove(0);}
+        favs.push(id);
+        true
+    }
+}
+fn scale_motor(v:&Value)->Option<u8>{
+    if let Some(f)=v.as_f64(){
+        let x=if f<=1.0 && f>=0.0{f*255.0}else{f};
+        Some(x.clamp(0.0,255.0) as u8)
+    }else if let Some(u)=v.as_u64(){
+        Some(u.min(255) as u8)
+    }else{None}
+}
+fn parse_rumble_cmd(v:&Value)->Option<(u8,u8)>{
+    let act=v.get("action")?.as_str()?.to_ascii_lowercase();
+    if !matches!(act.as_str(),"vibrate"|"vibration"|"rumble"|"forcefeedback"){return None}
+    let src=v.get("data").filter(|x|x.is_object()).unwrap_or(v);
+    let lg=["largeMotor","strongMagnitude","leftMotor","strong","large"]
+        .iter().find_map(|k|src.get(*k).and_then(scale_motor)).unwrap_or(0);
+    let sm=["smallMotor","weakMagnitude","rightMotor","weak","small"]
+        .iter().find_map(|k|src.get(*k).and_then(scale_motor)).unwrap_or(0);
+    Some((lg,sm))
+}
+fn sanitize_diag_line(input:&str)->String{
+    let mut out=input.to_string();
+    for marker in ["Bearer ","bearer "]{
+        while let Some(idx)=out.find(marker){
+            let start=idx+marker.len();
+            let end=out[start..].find(|c:char|c.is_whitespace()||matches!(c,','|';'|'"'|'\''|'&'|')')).map(|o|start+o).unwrap_or(out.len());
+            if out.get(start..end)==Some("***"){break}
+            out.replace_range(start..end,"***");
+        }
+    }
+    for key in ["token=","signature=","sig=","sessionId=","session_id=","sid=","auth-code=","password=","credential="]{
+        let mut from=0;
+        while let Some(rel)=out[from..].to_ascii_lowercase().find(&key.to_ascii_lowercase()){
+            let start=from+rel+key.len();
+            let end=out[start..].find(|c:char|c.is_whitespace()||matches!(c,'&'|','|';'|'"'|'\''|')')).map(|o|start+o).unwrap_or(out.len());
+            out.replace_range(start..end,"***");
+            from=start+3;
+            if from>=out.len(){break}
+        }
+    }
+    out.chars().take(120).collect()
+}
 fn valid_mbps(m:u8)->u8{match m{10|15|25|35=>m,_=>15}}
 fn next_mbps(m:u8)->u8{match m{10=>15,15=>25,25=>35,_=>10}}
 fn prev_mbps(m:u8)->u8{match m{10=>35,15=>10,25=>15,_=>25}}
@@ -133,8 +202,10 @@ fn parse_session(value:&Value,old:&Session,wire:bool)->Option<Session>{
 impl Session{
     fn encoded(&self)->Vec<u8>{
         json!({"access_token":self.auth,"authorization_data":self.extra,"refresh_token":self.refresh,
-               "res":self.res,"fps":self.fps,"mbps":valid_mbps(self.mbps),"hwdec":self.hwdec,"hud":self.hud,
-               "auto_update":self.auto_update,
+               "res":self.res,"fps":self.fps,"mbps":valid_mbps(self.mbps),"hwdec":self.hwdec,"hud":self.hud.min(2),
+               "auto_update":self.auto_update,"kb_lang":self.kb_lang.min(2),"deadzone":self.deadzone.min(2),
+               "rumble":if self.rumble==0{0}else{1},"diag_log":if self.diag_log==0{0}else{1},
+               "favorites":self.favorites,
                "last":self.last.as_ref().map(|a|json!({"appId":a.app,"sessionId":a.sid,"appName":a.name}))}).to_string().into_bytes()
     }
     fn local(v:&Value)->Option<Self>{
@@ -144,8 +215,19 @@ impl Session{
         s.mbps=valid_mbps(num(v,&["mbps"]) as u8);
         // Default to safe software decoder (0); ignore stale legacy "dec": 0 from v01.03..v01.05.
         s.hwdec=if num(v,&["hwdec"])==1{1}else{0};
-        s.hud=if num(v,&["hud"])==1{1}else{0};
+        s.hud=match v.get("hud").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
         s.auto_update=match v.get("auto_update").and_then(Value::as_u64){Some(0)=>0,_=>1};
+        s.kb_lang=match v.get("kb_lang").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
+        s.deadzone=match v.get("deadzone").and_then(Value::as_u64){Some(0)=>0,Some(2)=>2,_=>1};
+        s.rumble=match v.get("rumble").and_then(Value::as_u64){Some(0)=>0,_=>1};
+        s.diag_log=match v.get("diag_log").and_then(Value::as_u64){Some(0)=>0,_=>1};
+        if let Some(arr)=v.get("favorites").and_then(Value::as_array){
+            for item in arr.iter().take(64){
+                if let Some(id)=item.as_u64().filter(|&x|x>0){
+                    if !s.favorites.contains(&id){s.favorites.push(id);}
+                }
+            }
+        }
         s.last=active(&v["last"]).ok().flatten();
         Some(s)
     }
@@ -229,7 +311,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.14";
+const PS4_RELEASE_VER:&str="0.1.15";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String}
 fn parse_ver_triplet(raw:&str)->Option<(u32,u32,u32)>{
@@ -353,7 +435,9 @@ mod tests {
     }
     #[test] fn local_roundtrip(){
         let s=Session{auth:"Bearer tok".into(),extra:"ex".into(),refresh:"rf".into(),
-            res:1,fps:0,mbps:35,hwdec:0,hud:1,auto_update:1,last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
+            res:1,fps:0,mbps:35,hwdec:0,hud:1,auto_update:1,
+            kb_lang:1,deadzone:2,rumble:0,diag_log:1,favorites:vec![7,42],
+            last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
         let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
         let restored=Session::local(&v).unwrap();
         assert_eq!(restored.res,1);
@@ -367,5 +451,29 @@ mod tests {
         let hw=Session::local(&json!({"access_token":"abc","hwdec":1})).unwrap();
         assert_eq!(hw.hwdec,1);
         assert_eq!(prev_mbps(10),35);assert_eq!(prev_mbps(25),15);
+    }
+    #[test] fn opennow_ps4_prefs_and_favorites_roundtrip(){
+        let old=Session::local(&json!({"access_token":"abc"})).unwrap();
+        assert_eq!((old.kb_lang,old.deadzone,old.rumble,old.diag_log,old.hud),(0,1,1,1,0));
+        assert!(old.favorites.is_empty());
+        let mut s=Session{auth:"Bearer x".into(),kb_lang:1,deadzone:0,rumble:0,hud:2,diag_log:0,..Session::default()};
+        assert!(toggle_favorite(&mut s.favorites,101));
+        assert!(toggle_favorite(&mut s.favorites,202));
+        assert!(!toggle_favorite(&mut s.favorites,101));
+        let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
+        let r=Session::local(&v).unwrap();
+        assert_eq!((r.kb_lang,r.deadzone,r.rumble,r.hud,r.diag_log),(1,0,0,2,0));
+        assert_eq!(r.favorites,vec![202]);
+        assert_eq!(kb_lang_win(r.kb_lang),1055);
+        assert_eq!(kb_lang_code(r.kb_lang),"tr");
+        assert_eq!(deadzone_radius(r.deadzone),8);
+    }
+    #[test] fn rumble_parser_and_diag_sanitizer(){
+        assert_eq!(parse_rumble_cmd(&json!({"type":"controller","action":"vibrate","strongMagnitude":0.5,"weakMagnitude":1.0})),Some((127,255)));
+        assert_eq!(parse_rumble_cmd(&json!({"type":"controller","action":"rumble","data":{"largeMotor":180,"smallMotor":64}})),Some((180,64)));
+        assert_eq!(parse_rumble_cmd(&json!({"type":"controller","action":"connected"})),None);
+        let safe=sanitize_diag_line("Authorization: Bearer secret123 ?token=abc&sig=xyz&sessionId=sid99");
+        assert!(!safe.contains("secret123") && !safe.contains("abc") && !safe.contains("xyz") && !safe.contains("sid99"));
+        assert!(safe.contains("***"));
     }
 }

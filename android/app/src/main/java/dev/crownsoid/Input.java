@@ -1,6 +1,8 @@
 package dev.crownsoid;
 
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.view.*;
 import android.hardware.input.InputManager;
 import java.util.Arrays;
@@ -22,8 +24,40 @@ final class Input implements InputManager.InputDeviceListener {
 
     private final TouchControls controls;
     private boolean physical,registered,closed,fillScale;
+    private boolean fingerMouse=true,fingerMouseWithPad=true,directClick=true,haptics=true,gamepadMouseMode;
+    private boolean controllerRumble=true,startHeld;
+    private float touchSensitivity=1.0f,deadzone=0.10f;
+    private long lastWheelTime;
+    Runnable onMouseModeToggle;
     void setVideoSize(int w,int h){if(w>0 && h>0){videoW=w;videoH=h;}}
     void setFillScale(boolean fill){this.fillScale=fill;}
+    void setGamepadOptions(float deadzone,boolean rumble){
+        this.deadzone=Math.max(0.03f,Math.min(0.30f,deadzone));
+        this.controllerRumble=rumble;
+        if(!rumble)rumble(0,0);
+    }
+    void rumble(int large,int small){
+        try{
+            InputDevice d=device>=0?devices.getInputDevice(device):null;
+            Vibrator v=d!=null?d.getVibrator():null;
+            if(v==null || !v.hasVibrator())return;
+            if(!controllerRumble || (large<=0 && small<=0)){v.cancel();return;}
+            int amp=Math.max(1,Math.min(255,Math.max(large,small)));
+            v.vibrate(VibrationEffect.createOneShot(140,amp));
+        }catch(RuntimeException ignored){}
+    }
+    void setTouchOptions(boolean fingerMouse,boolean fingerMouseWithPad,boolean directClick,float sensitivity,boolean haptics){
+        this.fingerMouse=fingerMouse;
+        this.fingerMouseWithPad=fingerMouseWithPad;
+        this.directClick=directClick;
+        this.touchSensitivity=Math.max(0.4f,Math.min(3.0f,sensitivity));
+        this.haptics=haptics;
+    }
+    void setGamepadMouseMode(boolean on){
+        this.gamepadMouseMode=on;
+        if(on)neutral();
+    }
+    boolean isGamepadMouseMode(){return gamepadMouseMode;}
     static float[] mapPoint(float px,float py,int viewW,int viewH,int videoW,int videoH){
         return mapPoint(px,py,viewW,viewH,videoW,videoH,false);
     }
@@ -195,7 +229,7 @@ final class Input implements InputManager.InputDeviceListener {
         if(stream.pad>=0)stream.input(obj("type","controller","action","disconnected","id",stream.pad));
         stream.pad=-1;
     }
-    void close(){releaseTouch();closed=true;stream.padReady=null;devices.unregisterInputDeviceListener(this);detach();}
+    void close(){rumble(0,0);releaseTouch();closed=true;stream.padReady=null;stream.rumbleListener=null;onMouseModeToggle=null;devices.unregisterInputDeviceListener(this);detach();}
     public void onInputDeviceAdded(int id){scan();}
     public void onInputDeviceChanged(int id){scan();}
     public void onInputDeviceRemoved(int id){scan();}
@@ -205,8 +239,21 @@ final class Input implements InputManager.InputDeviceListener {
         int k=e.getKeyCode();
         boolean down=action==KeyEvent.ACTION_DOWN;
         if(e.getRepeatCount()>0)return true;
+        if(k==KeyEvent.KEYCODE_BUTTON_START)startHeld=down;
+        if(down && startHeld && k==KeyEvent.KEYCODE_BUTTON_THUMBR && e.getDeviceId()==device && device>=0){
+            setGamepadMouseMode(!gamepadMouseMode);
+            Runnable cb=onMouseModeToggle;
+            if(cb!=null)cb.run();
+            return true;
+        }
         int button=pad(k);
         if(e.getDeviceId()==device && device>=0 && button>0){
+            if(gamepadMouseMode){
+                if(button==1 || button==6){mouseButton(0,down);return true;}
+                if(button==2 || button==5){mouseButton(2,down);return true;}
+                if(down && (button==13 || button==15)){wheel(button==13?-1:1);return true;}
+                return true;
+            }
             button(button,down);
             return true;
         }
@@ -256,10 +303,33 @@ final class Input implements InputManager.InputDeviceListener {
     boolean motion(MotionEvent e,int width,int height,float density){
         if(e.isFromSource(InputDevice.SOURCE_JOYSTICK)){
             if(e.getDeviceId()!=device || stream.pad<0)return true;
+            if(gamepadMouseMode){
+                float rx=e.getAxisValue(MotionEvent.AXIS_Z),ry=e.getAxisValue(MotionEvent.AXIS_RZ);
+                float lx=e.getAxisValue(MotionEvent.AXIS_X),ly=e.getAxisValue(MotionEvent.AXIS_Y);
+                if(Math.abs(rx)<deadzone)rx=0;
+                if(Math.abs(ry)<deadzone)ry=0;
+                if(Math.abs(lx)<deadzone)lx=0;
+                if(Math.abs(ly)<deadzone)ly=0;
+                float mx=Math.abs(rx)>=Math.abs(lx)?rx:lx;
+                float my=Math.abs(ry)>=Math.abs(ly)?ry:ly;
+                if(mx!=0 || my!=0){
+                    float speed=16f*touchSensitivity;
+                    float nx=pendingNx>=0?Math.max(0f,Math.min(1f,pendingNx+mx*0.012f*touchSensitivity)):0.5f;
+                    float ny=pendingNy>=0?Math.max(0f,Math.min(1f,pendingNy+my*0.012f*touchSensitivity)):0.5f;
+                    queueMove(nx,ny,mx*speed,my*speed);
+                }
+                float wy=e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                long nowMs=SystemClock.uptimeMillis();
+                if(Math.abs(wy)>0.6f && nowMs-lastWheelTime>=120){
+                    lastWheelTime=nowMs;
+                    wheel(wy>0?1:-1);
+                }
+                return true;
+            }
             for(int i=0;i<AXES.length;i++){
                 float v=e.getAxisValue(AXES[i]);
                 if(i==2 || i==5)v=Math.max(v,e.getAxisValue(i==2?MotionEvent.AXIS_BRAKE:MotionEvent.AXIS_GAS))*2-1;
-                else if(Math.abs(v)<0.09)v=0;
+                else if(Math.abs(v)<deadzone)v=0;
                 axis(i,v);
             }
             float rx=e.getAxisValue(MotionEvent.AXIS_HAT_X),ry=e.getAxisValue(MotionEvent.AXIS_HAT_Y);
@@ -282,6 +352,8 @@ final class Input implements InputManager.InputDeviceListener {
         float dx=(px-x)*scaleX,dy=(py-y)*scaleY;
         x=px;y=py;
         if(touch){
+            if(!fingerMouse)return false;
+            if(controls.padVisible() && !fingerMouseWithPad)return false;
             if(a==MotionEvent.ACTION_DOWN){
                 cancelTap();
                 dragging=false;
@@ -295,10 +367,13 @@ final class Input implements InputManager.InputDeviceListener {
                     cancelTap();dragging=true;
                 }
                 if(dragging && !controls.padVisible()){
-                    queueMove(mapped[0],mapped[1],dx,dy);
+                    queueMove(mapped[0],mapped[1],dx*touchSensitivity,dy*touchSensitivity);
                 }
                 if(a==MotionEvent.ACTION_UP){
-                    if(tap && insideVideo(px,py,width,height,mapped))clickTarget();
+                    if(tap && insideVideo(px,py,width,height,mapped)){
+                        if(directClick)clickTarget();
+                        else{mouseButton(0,true);mouseButton(0,false);}
+                    }
                     flushMouse();cancelTap();dragging=false;
                 }
             }
@@ -327,7 +402,7 @@ final class Input implements InputManager.InputDeviceListener {
     private void editAtTarget(){
         if(!tap || closed)return;
         clickTarget();
-        controls.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        if(haptics)controls.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         controls.editTarget();
     }
     private void clickTarget(){

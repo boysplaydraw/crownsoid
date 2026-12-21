@@ -92,7 +92,16 @@ impl Hud {
             prev = Some(p);
         }
     }
-    pub fn draw(&self, t: &Theme, screen_width: f32, screen_height: f32, pos: usize, size_idx: usize) {
+    pub fn draw(
+        &self,
+        t: &Theme,
+        screen_width: f32,
+        screen_height: f32,
+        pos: usize,
+        size_idx: usize,
+        single_line: bool,
+        opacity: u8,
+    ) {
         let now = Instant::now();
         let stalled = self
             .last
@@ -112,7 +121,56 @@ impl Hud {
             .clamp(0.87, 1.6)
             * mult)
             .clamp(0.75, 1.85);
+        let a_bg = ((opacity.clamp(35, 95) as f32 / 100.) * 255.).round() as u8;
+        let a_border = a_bg.saturating_sub(16).max(80);
         let pad = 14. * scale;
+        let f = t.regular;
+        let time = duration(
+            self.started
+                .map_or(0, |start| now.duration_since(start).as_secs()),
+        );
+        if single_line {
+            let fps_txt = report.map_or("--".into(), |r| r.fps.to_string());
+            let mbps_txt = report.map_or("--".into(), |r| format!("{:.1}", r.bps as f64 / 1e6));
+            let rtt_txt = ms(report.and_then(|r| r.input_ms));
+            let text = if stalled {
+                format!("{}   •   Görüntü bekleniyor   •   {}", self.format, time)
+            } else {
+                format!(
+                    "{}   •   {} FPS   •   {} Mbps   •   RTT {} ms   •   {}",
+                    self.format, fps_txt, mbps_txt, rtt_txt, time
+                )
+            };
+            let bw = width(f, &text, 15.5) + 46.;
+            let bh = 34.;
+            let ox = match pos {
+                1 | 3 => (screen_width - bw * scale - pad).max(8.),
+                _ => pad.max(8.),
+            };
+            let oy = match pos {
+                2 | 3 => (screen_height - bh * scale - pad).max(8.),
+                _ => pad.max(8.),
+            };
+            unsafe {
+                BeginMode2D(Camera(V(ox, oy), V(0., 0.), 0., scale));
+                DrawRectangleRounded(
+                    Rect(-1., -1., bw + 2., bh + 2.),
+                    0.48,
+                    12,
+                    u32::from_ne_bytes([34, 48, 68, a_border]),
+                );
+                DrawRectangleRounded(
+                    Rect(0., 0., bw, bh),
+                    0.48,
+                    12,
+                    u32::from_ne_bytes([11, 16, 24, a_bg]),
+                );
+                DrawCircle(17, 17, 4., rgb(if stalled { AMBER } else { MINT }));
+            }
+            label(f, &text, 30., 9., 15.5, WHITE);
+            unsafe { EndMode2D() }
+            return;
+        }
         let ox = match pos {
             1 | 3 => (screen_width - W * scale - pad).max(8.),
             _ => pad.max(8.),
@@ -121,28 +179,23 @@ impl Hud {
             2 | 3 => (screen_height - H * scale - pad).max(8.),
             _ => pad.max(8.),
         };
-        let f = t.regular;
         unsafe {
             BeginMode2D(Camera(V(ox, oy), V(0., 0.), 0., scale));
             DrawRectangleRounded(
                 Rect(-1., -1., W + 2., H + 2.),
                 0.09,
                 12,
-                u32::from_ne_bytes([34, 48, 68, 220]),
+                u32::from_ne_bytes([34, 48, 68, a_border]),
             );
             DrawRectangleRounded(
                 Rect(0., 0., W, H),
                 0.09,
                 12,
-                u32::from_ne_bytes([11, 16, 24, 236]),
+                u32::from_ne_bytes([11, 16, 24, a_bg]),
             );
             DrawCircle(19, 21, 4., rgb(if stalled { AMBER } else { MINT }));
         }
         label(f, &self.format, 31., 12., 16., WHITE);
-        let time = duration(
-            self.started
-                .map_or(0, |start| now.duration_since(start).as_secs()),
-        );
         right(f, &time, W - 15., 12., 16., DIM);
         line(15., 41., W - 15.);
         for (x, number, unit, color) in [

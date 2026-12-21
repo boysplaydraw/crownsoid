@@ -1,7 +1,7 @@
 [Setup]
 AppId={{B8F6A2E3-4E5F-4A92-8B1E-3C9A7F2D1E04}
 AppName=Crownsoid
-AppVersion=0.1.14
+AppVersion=0.1.15
 AppPublisher=Crownsoid
 AppPublisherURL=https://github.com/boysplaydraw/crownsoid
 AppSupportURL=https://github.com/boysplaydraw/crownsoid/issues
@@ -11,7 +11,7 @@ DefaultGroupName=Crownsoid
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\target\installer
-OutputBaseFilename=Crownsoid-Setup-0.1.14
+OutputBaseFilename=Crownsoid-Setup-0.1.15
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

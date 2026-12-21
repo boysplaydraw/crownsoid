@@ -18,7 +18,8 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
     private final Set<Runnable> releases=new HashSet<>();
     private Input input;
     private int mode;
-    private boolean shown,closed,shiftOn;
+    private boolean shown,closed,shiftOn,haptics=true;
+    private float controlScale=1.0f;
     private static final int MINT=0xff65efd1,DARK=0xff081420;
     static boolean externalControls(int sources,int keyboardType,boolean virtual){
         if(virtual)return false;
@@ -38,6 +39,10 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
         detect();
     }
     void setInitialMode(int m){if(systemKeys)mode=(m==0)?0:2;}
+    void setAppearance(float scale,boolean haptics){
+        this.controlScale=Math.max(0.75f,Math.min(1.30f,scale));
+        this.haptics=haptics;
+    }
     private void detect(){
         if(!closed && input==null)show(!Input.hardware(devices));
     }
@@ -116,6 +121,7 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
             switch(e.getActionMasked()){
                 case MotionEvent.ACTION_DOWN:
                     if(releases.add(up)){
+                        if(haptics)v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                         v.setTextColor(DARK);
                         v.setBackground(pill(MINT,MINT,round?v.getLayoutParams().height/2f:dp(7)));
                         send.accept(true);
@@ -160,7 +166,7 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
         place(base,x,y,diameter,diameter);
     }
     private void gamepad(float w,float h){
-        float u=Math.min(dp(46),Math.min(w/8.8f,(h-dp(44))/7.5f));
+        float u=Math.min(dp(46),Math.min(w/8.8f,(h-dp(44))/7.5f))*controlScale;
         float y=h-1.55f*u;
         stick(0,1.85f*u,y,2.65f*u);stick(3,w-1.85f*u,y,2.65f*u);
         String[] keys={"↑","→","↓","←","Y","B","A","X"};

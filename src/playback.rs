@@ -50,6 +50,8 @@ pub(crate) struct Link {
     end: Arc<AtomicBool>,
     pub prefs: [usize; 4],
     pub mbps: u8,
+    pub hdr: bool,
+    pub kb_lang: usize,
     stop: Arc<AtomicBool>,
     pub events: Sender<Event>,
     pub input: Receiver<JsonValue>,
@@ -124,6 +126,8 @@ pub struct Player {
     scale_fill: bool,
     hud_pos: usize,
     hud_size: usize,
+    hud_single_line: bool,
+    hud_opacity: u8,
     sound: Option<AudioStream>,
     audio: Receiver<Vec<f32>>,
     samples: VecDeque<f32>,
@@ -135,6 +139,14 @@ pub struct Player {
     pad_id: Option<u32>,
     pad_keys: [bool; 19],
     axes: [i32; 6],
+    deadzone: f32,
+    pad_mouse: bool,
+    pad_mouse_chord: bool,
+    pad_mouse_btns: [bool; 2],
+    mx: f32,
+    my: f32,
+    last_wheel: Option<std::time::Instant>,
+    toast: Option<(String, std::time::Instant)>,
 }
 impl Player {
     #[allow(clippy::too_many_arguments)]
@@ -147,6 +159,11 @@ impl Player {
         scale_fill: bool,
         hud_pos: usize,
         hud_size: usize,
+        hud_single_line: bool,
+        hud_opacity: u8,
+        hdr: bool,
+        kb_lang: usize,
+        deadzone: f32,
     ) -> Self {
         let (tx, events) = mpsc::channel();
         let (input, rx) = mpsc::sync_channel(512);
@@ -158,6 +175,8 @@ impl Player {
             end: end.clone(),
             prefs,
             mbps,
+            hdr,
+            kb_lang,
             stop: stop.clone(),
             events: tx,
             input: rx,
@@ -192,6 +211,8 @@ impl Player {
             scale_fill,
             hud_pos,
             hud_size,
+            hud_single_line,
+            hud_opacity,
             sound: None,
             audio,
             samples: VecDeque::new(),
@@ -203,6 +224,32 @@ impl Player {
             pad_id: None,
             pad_keys: [false; 19],
             axes: [0; 6],
+            deadzone: deadzone.clamp(0.03, 0.30),
+            pad_mouse: false,
+            pad_mouse_chord: false,
+            pad_mouse_btns: [false; 2],
+            mx: 0.5,
+            my: 0.5,
+            last_wheel: None,
+            toast: None,
+        }
+    }
+    fn show_toast(&mut self, msg: &str) {
+        self.toast = Some((msg.to_owned(), std::time::Instant::now()));
+    }
+    unsafe fn take_stream_screenshot(&mut self) {
+        let base = std::env::var_os("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join("Pictures").join("Crownsoid"))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let _ = std::fs::create_dir_all(&base);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let target = base.join(format!("crownsoid-{ts}.png"));
+        if let Ok(c) = std::ffi::CString::new(target.to_string_lossy().as_bytes()) {
+            TakeScreenshot(c.as_ptr());
+            self.show_toast("Ekran görüntüsü kaydedildi (Pictures/Crownsoid)");
         }
     }
     fn send(&self, data: JsonValue) {
@@ -369,54 +416,104 @@ impl Player {
             }
         }
         if let (Some(p), Some(id)) = (pad, self.pad_id) {
-            for (index, axis) in [0, 1, 4, 2, 3, 5].iter().enumerate() {
-                let v = (GetGamepadAxisMovement(p, *axis) * 32767.) as i32;
-                if self.axes[index].abs_diff(v) > 250 || v == 0 && self.axes[index] != 0 {
-                    self.axes[index] = v;
-                    self.send(object!{"type":"controller","action":"axes","id":id,"axes":index,"value":v});
+            if self.pad_mouse {
+                let norm = |axis| {
+                    let v = GetGamepadAxisMovement(p, axis);
+                    if v.abs() < self.deadzone { 0. } else { v }
+                };
+                let (lx, ly, rx, ry) = (norm(0), norm(1), norm(2), norm(3));
+                let dx = if rx.abs() >= lx.abs() { rx } else { lx };
+                let dy = if ry.abs() >= ly.abs() { ry } else { ly };
+                if dx != 0. || dy != 0. {
+                    self.mx = (self.mx + dx * 0.012).clamp(0., 1.);
+                    self.my = (self.my + dy * 0.012).clamp(0., 1.);
+                    self.send(object!{"type":"mouse","action":"move","X":self.mx,"Y":self.my,"offsetX":(dx*14.).round() as i32,"offsetY":(dy*14.).round() as i32,"isVisible":true});
                 }
-            }
-            for (index, b) in [7, 6, 8, 5, 9, 11, 13, 15, 16, 17].iter().enumerate() {
-                let on = IsGamepadButtonDown(p, *b);
-                if self.pad_keys[*b as usize] != on {
-                    self.pad_keys[*b as usize] = on;
-                    self.send(object!{"type":"controller","action":"button","id":id,"button":index,"value":on as u8});
+                let lbtn = IsGamepadButtonDown(p, 7) || IsGamepadButtonDown(p, 11);
+                let rbtn = IsGamepadButtonDown(p, 6) || IsGamepadButtonDown(p, 9);
+                for (idx, (down, wire)) in [(lbtn, 0), (rbtn, 2)].into_iter().enumerate() {
+                    if self.pad_mouse_btns[idx] != down {
+                        self.pad_mouse_btns[idx] = down;
+                        self.send(object! {"type":"mouse","action":"button","isPressed":down,"btn":wire});
+                    }
                 }
-            }
-            let mut hat = 0;
-            let mut changed = false;
-            for b in 1..=4 {
-                let on = IsGamepadButtonDown(p, b);
-                if on {
-                    hat |= 1 << (b - 1)
+                let wy = IsGamepadButtonDown(p, 3) as i32 - IsGamepadButtonDown(p, 1) as i32;
+                if wy != 0
+                    && self
+                        .last_wheel
+                        .is_none_or(|t| t.elapsed().as_millis() >= 120)
+                {
+                    self.last_wheel = Some(std::time::Instant::now());
+                    self.send(object! {"type":"mouse","action":"wheel","deltaY":wy});
                 }
-                changed |= on != self.pad_keys[b as usize];
-                self.pad_keys[b as usize] = on;
-            }
-            if changed {
-                self.send(object! {"type":"controller","action":"pad","id":id,"hat":hat})
+            } else {
+                for (index, axis) in [0, 1, 4, 2, 3, 5].iter().enumerate() {
+                    let raw = GetGamepadAxisMovement(p, *axis);
+                    let shaped = if index != 2 && index != 5 && raw.abs() < self.deadzone {
+                        0.
+                    } else {
+                        raw
+                    };
+                    let v = (shaped * 32767.) as i32;
+                    if self.axes[index].abs_diff(v) > 250 || v == 0 && self.axes[index] != 0 {
+                        self.axes[index] = v;
+                        self.send(object!{"type":"controller","action":"axes","id":id,"axes":index,"value":v});
+                    }
+                }
+                for (index, b) in [7, 6, 8, 5, 9, 11, 13, 15, 16, 17].iter().enumerate() {
+                    let on = IsGamepadButtonDown(p, *b);
+                    if self.pad_keys[*b as usize] != on {
+                        self.pad_keys[*b as usize] = on;
+                        self.send(object!{"type":"controller","action":"button","id":id,"button":index,"value":on as u8});
+                    }
+                }
+                let mut hat = 0;
+                let mut changed = false;
+                for b in 1..=4 {
+                    let on = IsGamepadButtonDown(p, b);
+                    if on {
+                        hat |= 1 << (b - 1)
+                    }
+                    changed |= on != self.pad_keys[b as usize];
+                    self.pad_keys[b as usize] = on;
+                }
+                if changed {
+                    self.send(object! {"type":"controller","action":"pad","id":id,"hat":hat})
+                }
             }
         }
     }
     unsafe fn session_menu(&mut self, theme: &ui::Theme, w: f32, h: f32) {
         let font = theme.regular;
         let pad = |key| (0..4).any(|i| IsGamepadAvailable(i) && IsGamepadButtonPressed(i, key));
-        let (title, description, items): (&str, &str, &[&str]) = if self.confirm {
+        let mode_item = if self.pad_mouse {
+            "Gamepad fare modu: Açık"
+        } else {
+            "Gamepad fare modu: Kapalı"
+        };
+        let (title, description, items): (&str, &str, Vec<&str>) = if self.confirm {
             (
                 "Oturumu sonlandır?",
                 "Kaydedilmemiş oyun ilerlemesi kaybolabilir.",
-                &["Vazgeç", "Oturumu sonlandır"],
+                vec!["Vazgeç", "Oturumu sonlandır"],
             )
         } else {
             (
                 "Oyun oturumu",
                 "Yayından ayrılırsan açık oyuna tekrar bağlanabilirsin.",
-                &["Oyuna dön", "Yayından ayrıl", "Oturumu sonlandır"],
+                vec![
+                    "Oyuna dön",
+                    mode_item,
+                    "Ekran görüntüsü al (F12)",
+                    "Yayından ayrıl",
+                    "Oturumu sonlandır",
+                ],
             )
         };
-        let (x, y) = (w / 2. - 265., h / 2. - 166.);
+        let box_h = if self.confirm { 310. } else { 446. };
+        let (x, y) = (w / 2. - 265., h / 2. - box_h / 2.);
         DrawRectangle(0, 0, w as i32, h as i32, 0xaa04070d);
-        ui::bordered(Rect(x, y, 530., 332.), 14., CARD, 0x223044, 1.5);
+        ui::bordered(Rect(x, y, 530., box_h), 14., CARD, 0x223044, 1.5);
         label(theme.bold, title, x + 28., y + 24., 25., WHITE);
         label(font, description, x + 28., y + 64., 16., DIM);
         if IsKeyPressed(256) || pad(6) {
@@ -432,7 +529,7 @@ impl Player {
         let mut select = IsKeyPressed(257) || pad(7);
         let mouse = GetMousePosition();
         for (i, name) in items.iter().enumerate() {
-            let r = Rect(x + 28., y + 105. + i as f32 * 59., 474., 48.);
+            let r = Rect(x + 28., y + 102. + i as f32 * 58., 474., 46.);
             let hover =
                 mouse.0 >= r.0 && mouse.0 < r.0 + r.2 && mouse.1 >= r.1 && mouse.1 < r.1 + r.3;
             if hover && IsMouseButtonPressed(0) {
@@ -464,7 +561,7 @@ impl Player {
                 if chosen { theme.bold } else { font },
                 name,
                 r.0 + 18.,
-                r.1 + 14.,
+                r.1 + 13.,
                 18.,
                 if danger {
                     0xff9b93
@@ -477,10 +574,10 @@ impl Player {
         }
         label(
             font,
-            "Esc / B   Geri       Enter / A   Seç",
+            "Esc / B   Geri       Enter / A   Seç       Start+R3   Fare",
             x + 28.,
-            y + 296.,
-            15.,
+            y + box_h - 36.,
+            14.5,
             DIM,
         );
         if select {
@@ -489,11 +586,30 @@ impl Player {
             } else if self.confirm {
                 self.end.store(true, Ordering::Release);
                 self.stop.store(true, Ordering::Release);
-            } else if self.choice == 1 {
-                self.stop.store(true, Ordering::Release);
             } else {
-                self.confirm = true;
-                self.choice = 0;
+                match self.choice {
+                    1 => {
+                        self.pad_mouse = !self.pad_mouse;
+                        self.pad_mouse_btns = [false; 2];
+                        self.show_toast(if self.pad_mouse {
+                            "Gamepad fare modu: Açık (Analog + A/B)"
+                        } else {
+                            "Gamepad fare modu: Kapalı"
+                        });
+                        self.menu = false;
+                    }
+                    2 => {
+                        self.menu = false;
+                        self.take_stream_screenshot();
+                    }
+                    3 => {
+                        self.stop.store(true, Ordering::Release);
+                    }
+                    _ => {
+                        self.confirm = true;
+                        self.choice = 0;
+                    }
+                }
             }
         }
     }
@@ -537,6 +653,22 @@ impl Player {
         if IsKeyPressed(292) {
             self.overlay = !self.overlay
         }
+        let pm_chord = (0..4).any(|i| {
+            IsGamepadAvailable(i) && IsGamepadButtonDown(i, 15) && IsGamepadButtonDown(i, 17)
+        });
+        if display && pm_chord && !self.pad_mouse_chord {
+            self.pad_mouse = !self.pad_mouse;
+            self.pad_mouse_btns = [false; 2];
+            self.show_toast(if self.pad_mouse {
+                "Gamepad fare modu: Açık (Analog + A/B)"
+            } else {
+                "Gamepad fare modu: Kapalı"
+            });
+        }
+        self.pad_mouse_chord = pm_chord;
+        if display && IsKeyPressed(301) {
+            self.take_stream_screenshot();
+        }
         if IsKeyPressed(300) {
             ToggleBorderlessWindowed()
         }
@@ -562,10 +694,30 @@ impl Player {
                 self.controls(rect)
             }
             if self.overlay {
-                self.hud.draw(theme, w, h, self.hud_pos, self.hud_size);
+                self.hud.draw(
+                    theme,
+                    w,
+                    h,
+                    self.hud_pos,
+                    self.hud_size,
+                    self.hud_single_line,
+                    self.hud_opacity,
+                );
             }
             if self.menu {
                 self.session_menu(theme, w, h);
+            }
+            if let Some((msg, at)) = self.toast.clone() {
+                if at.elapsed().as_millis() < 2200 {
+                    let tw = width(theme.bold, &msg, 16.) + 46.;
+                    let tx = (w - tw) / 2.;
+                    let ty = h - 68.;
+                    ui::bordered(Rect(tx, ty, tw, 40.), 12., 0x0c141f, MINT, 1.5);
+                    DrawCircle((tx + 18.) as i32, (ty + 20.) as i32, 4., rgb(MINT));
+                    label(theme.bold, &msg, tx + 30., ty + 11., 16., WHITE);
+                } else {
+                    self.toast = None;
+                }
             }
         } else {
             if self.locked {

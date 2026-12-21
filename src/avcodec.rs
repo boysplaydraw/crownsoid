@@ -296,7 +296,7 @@ impl Decoder {
     }
 }
 
-pub(super) fn check(index: usize) -> Result<&'static str> {
+pub(crate) fn check(index: usize) -> Result<&'static str> {
     verify(index, false)
 }
 pub(super) fn verify(index: usize, gpu: bool) -> Result<&'static str> {

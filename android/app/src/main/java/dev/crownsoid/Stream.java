@@ -23,6 +23,35 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
     private final double audioGain;
     private final String codec;
     private final boolean softwareDecoder;
+    private boolean hdr,forceRelay;
+    private String lang="en";
+    private int keyboardCode=1033;
+    private long startedAtMs;
+    private double fpsSum,mbpsSum;
+    private int sampleCount;
+    private String lastCodec="",lastDecoder="",lastLost="0";
+    static final class SessionSummary {
+        final long durationSec;
+        final double avgFps,avgMbps;
+        final String lost,codec,decoder,gateway;
+        SessionSummary(long durationSec,double avgFps,double avgMbps,String lost,String codec,String decoder,String gateway){
+            this.durationSec=durationSec;this.avgFps=avgFps;this.avgMbps=avgMbps;
+            this.lost=lost;this.codec=codec;this.decoder=decoder;this.gateway=gateway;
+        }
+    }
+    void configureStream(boolean hdr,String lang,int keyboardCode,boolean forceRelay){
+        this.hdr=hdr;
+        this.lang=(lang==null || lang.isEmpty())?"en":lang;
+        this.keyboardCode=keyboardCode>0?keyboardCode:1033;
+        this.forceRelay=forceRelay;
+    }
+    SessionSummary buildSummary(){
+        long dur=startedAtMs>0?Math.max(1,(SystemClock.elapsedRealtime()-startedAtMs)/1000L):0;
+        double avgF=sampleCount>0?fpsSum/sampleCount:0;
+        double avgM=sampleCount>0?mbpsSum/sampleCount:0;
+        return new SessionSummary(dur,avgF,avgM,lastLost,
+            lastCodec.isEmpty()?codec:lastCodec,lastDecoder,ticket.host);
+    }
     private final String peer=UUID.randomUUID().toString();
     private final SurfaceViewRenderer view;
     private final EglBase egl;
@@ -85,12 +114,17 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
         return "H265".equals(codec)?"h265":"AV1".equals(codec)?"av1":"";
     }
     static String controlUrl(Launch ticket,int w,int h,int fps,String codec){
-        return "wss://"+ticket.host+"/?"+ticket.query+"&x="+w+"&y="+h+"&lang=en&refreshRate="+fps+
+        return controlUrl(ticket,w,h,fps,codec,"en");
+    }
+    static String controlUrl(Launch ticket,int w,int h,int fps,String codec,String lang){
+        String safeLang=(lang!=null && lang.matches("^[a-z]{2}$"))?lang:"en";
+        return "wss://"+ticket.host+"/?"+ticket.query+"&x="+w+"&y="+h+"&lang="+safeLang+"&refreshRate="+fps+
             "&rtcEngine=webrtc&clientType=web&devType=desktop&os=a&rtcAudio=pcm"+
             (codecParam(codec).isEmpty()?"":"&codec="+codecParam(codec));
     }
     void open(){
-        socket=WS_HTTP.newWebSocket(base(controlUrl(ticket,w,h,fps,codec)).build(),this);
+        SessionLog.add("Stream","Bağlantı açılıyor: "+w+"×"+h+" @"+fps+" "+codec+" hdr="+hdr+" lang="+lang+" relay="+forceRelay);
+        socket=WS_HTTP.newWebSocket(base(controlUrl(ticket,w,h,fps,codec,lang)).build(),this);
         rtc.scheduleWithFixedDelay(()->{
             if(!closed && connected && !rendered){
                 send(obj("type","settings","action","ready"));
@@ -103,7 +137,7 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
         if(!connected)return "WebRTC bağlantısı bekleniyor…";
         return "Bağlantı kuruldu. İlk görüntü bekleniyor…";
     }
-    private void fail(String reason){if(!closed)failure.accept(reason);}
+    private void fail(String reason){if(!closed){SessionLog.add("Stream","Hata: "+reason);failure.accept(reason);}}
     private void post(Runnable work){
         if(closed)return;
         try{rtc.execute(()->{if(!closed)work.run();});}catch(RejectedExecutionException ignored){}
@@ -115,13 +149,44 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
     public void onClosing(WebSocket s,int code,String reason){s.close(1000,null);fail("Oturum kapandı.");}
     private void send(JSONObject o){if(!closed && socket!=null)socket.send(o.toString());}
     static void sendStatus(WebSocket socket,int fps,int mbps,String codec){
-        socket.send(obj("type","keyboard","action","language","code",1033).toString());
+        sendStatus(socket,fps,mbps,codec,false,1033);
+    }
+    static void sendStatus(WebSocket socket,int fps,int mbps,String codec,boolean hdr,int keyboardCode){
+        int kb=keyboardCode>0?keyboardCode:1033;
+        socket.send(obj("type","keyboard","action","language","code",kb).toString());
         JSONObject p=obj("type","web","ver","crownsoid","gpu","unknown","proto",1,"framerate_max",fps,
-            "bitrate_max",mbps*1000000,"hdr",false,"cursor_zip",false,"filler",false,"beta",0,
+            "bitrate_max",mbps*1000000,"hdr",hdr,"cursor_zip",false,"filler",false,"beta",0,
             "rtcEngine","webrtc","rtcAudio","pcm","network_type","unknown");
         if(!codecParam(codec).isEmpty())try{p.put("codec",codecParam(codec));}catch(JSONException e){throw new IllegalArgumentException(e);}
         socket.send(obj("type","stream","action","status","value","ok","params",p).toString());
         socket.send(obj("type","stream","action","refreshRate","value",fps).toString());
+    }
+    interface RumbleListener { void onRumble(int large, int small); }
+    volatile RumbleListener rumbleListener;
+    static int[] parseRumble(JSONObject m){
+        if(m==null || !"controller".equals(m.optString("type")))return null;
+        String act=m.optString("action").toLowerCase(Locale.ROOT);
+        if(!("vibrate".equals(act) || "vibration".equals(act) || "rumble".equals(act) || "forcefeedback".equals(act)))return null;
+        JSONObject src=m.optJSONObject("data")!=null?m.optJSONObject("data"):m;
+        int lg=scaleMotor(src,"largeMotor","strongMagnitude","leftMotor","strong","large");
+        int sm=scaleMotor(src,"smallMotor","weakMagnitude","rightMotor","weak","small");
+        return new int[]{lg,sm};
+    }
+    private static int scaleMotor(JSONObject src,String... keys){
+        for(String k:keys){
+            if(!src.has(k) || src.isNull(k))continue;
+            Object v=src.opt(k);
+            if(v instanceof Double || v instanceof Float){
+                double d=((Number)v).doubleValue();
+                if(!Double.isFinite(d))continue;
+                if(d>=0.0 && d<=1.0)return (int)Math.round(d*255.0);
+                return (int)Math.max(0,Math.min(255,Math.round(d)));
+            }
+            if(v instanceof Number){
+                return (int)Math.max(0,Math.min(255,((Number)v).longValue()));
+            }
+        }
+        return 0;
     }
     public void onMessage(WebSocket s,String text){
         if(closed)return;
@@ -130,7 +195,7 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
             String key=m.optString("type")+"/"+m.optString("action");
             switch(key){
             case "stream/getstatus":
-                sendStatus(s,fps,mbps,codec);break;
+                sendStatus(s,fps,mbps,codec,hdr,keyboardCode);break;
             case "settings/webrtc":
                 if(!started){started=true;progress.accept("Görüntü ve ses kanalları kuruluyor…");post(this::connect);}break;
             case "controller/connected":
@@ -138,7 +203,13 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
                 Runnable ready=padReady;
                 if(ready!=null)ready.run();
                 break;
-            default:if(key.startsWith("cursor/"))visible=m.optBoolean("isVisible",visible);
+            default:
+                if(key.startsWith("cursor/"))visible=m.optBoolean("isVisible",visible);
+                else if(key.startsWith("controller/")){
+                    int[] r=parseRumble(m);
+                    RumbleListener rl=rumbleListener;
+                    if(r!=null && rl!=null)rl.onRumble(r[0],r[1]);
+                }
             }
         }catch(JSONException ignored){}
     }
@@ -406,7 +477,8 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
             cfg.bundlePolicy=PeerConnection.BundlePolicy.BALANCED;
             cfg.continualGatheringPolicy=PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
             cfg.enableIceGatheringOnAnyAddressPorts=true;
-            relayOnly=relayAvailable && ticket.reconnects%2==1;
+            relayOnly=relayAvailable && (forceRelay || ticket.reconnects%2==1);
+            SessionLog.add("ICE","Röle="+relayOnly+" (sunucu="+serverCount+", turn="+relayAvailable+")");
             if(relayOnly)cfg.iceTransportsType=PeerConnection.IceTransportsType.RELAY;
             String preferred=codec;
             if("H264".equalsIgnoreCase(field(params,"codec")) || "H264".equalsIgnoreCase(field(data(params),"codec")))preferred="H264";
@@ -663,12 +735,20 @@ final class Stream extends WebSocketListener implements PeerConnection.Observer 
             lastFramesReceived=framesReceived;lastPacketsReceived=packetsReceived;lastPacketsLost=packetsLost;
             RTCStats fmt=all.get(m.get("codecId"));
             String name=fmt==null?"":String.valueOf(fmt.getMembers().get("mimeType")).replace("video/","");
+            if(startedAtMs==0)startedAtMs=SystemClock.elapsedRealtime();
+            double curFps=num(m,"framesPerSecond");
+            if(Double.isFinite(curFps) && Double.isFinite(mb) && curFps>0){
+                fpsSum+=curFps;mbpsSum+=mb;sampleCount++;
+            }
+            if(!name.isEmpty())lastCodec=name;
+            String decName=String.valueOf(m.getOrDefault("decoderImplementation",""));
+            if(!decName.isEmpty())lastDecoder=decName;
+            lastLost=String.valueOf(m.getOrDefault("packetsLost","0"));
             if(!rendered){
-                Object decoder=m.getOrDefault("decoderImplementation","");
                 progress.accept("Bağlantı kuruldu. İlk görüntü bekleniyor…\n"+name+" • Paket "+
                     m.getOrDefault("packetsReceived","0")+" • Kare "+m.getOrDefault("framesReceived","0")+
                     " / Çözülen "+m.getOrDefault("framesDecoded","0")+
-                    (String.valueOf(decoder).isEmpty()?"":" • "+decoder));
+                    (decName.isEmpty()?"":" • "+decName));
             }
             hud.accept(String.format(Locale.US,"%s  %s×%s  %s FPS   %s Mbps\nRTT %s ms   Jitter %s ms   Decode %s ms\nKayıp %s paket   Atlanan %s kare   %s",
                 name,m.getOrDefault("frameWidth","–"),m.getOrDefault("frameHeight","–"),val(num(m,"framesPerSecond")),val(mb),

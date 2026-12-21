@@ -11,7 +11,7 @@ extern int h264_decode_into(void *handle, const unsigned char *annexb, int len,
                             int rshift, int gshift, int bshift);
 extern void h264_close(void *handle);
 
-extern void *ps4_hwdec_open(void);
+extern void *ps4_hwdec_open(int high_res);
 extern int ps4_hwdec_decode(void *handle, const unsigned char *annexb, int len,
                             uint32_t *dst_rgb, int dst_w, int dst_h,
                             int *out_src_w, int *out_src_h,
@@ -24,13 +24,52 @@ static SDL_Thread *decoder_thread;
 static SDL_atomic_t finished, leave, decode_exit, pli_needed;
 static SDL_atomic_t decoded_frames, active_dec; /* 0=none, 1=HW Videodec2, 2=SW OpenH264 */
 static SDL_atomic_t hud_fps, hud_kbps, hud_loss, hud_src_w, hud_src_h;
-static int req_hwdec = 0; /* 0=SW OpenH264 (default safe), 1=experimental HW Videodec2 */
+static SDL_atomic_t cfg_deadzone, cfg_rumble;
+static int req_hwdec = 0; /* 0=SW OpenH264, 1=HW Videodec2 (720p), 2=HW Videodec2 (1080p pipe=2) */
 static void *context;
 static char notice[512];
+static char toast_msg[128];
+static uint32_t toast_until = 0;
 static unsigned char controls[13], keys[64];
 static int nkeys;
 static SDL_AudioDeviceID sound;
 static int sound_init_tried = 0;
+
+void media_rumble(int large_motor, int small_motor) {
+    int h = scePadGetHandle(uid, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
+    if (h < 0) return;
+    if (SDL_AtomicGet(&cfg_rumble) == 0) {
+        large_motor = 0;
+        small_motor = 0;
+    }
+    if (large_motor < 0) large_motor = 0;
+    if (large_motor > 255) large_motor = 255;
+    if (small_motor < 0) small_motor = 0;
+    if (small_motor > 255) small_motor = 255;
+    OrbisPadVibeParam vp;
+    vp.lgMotor = (uint8_t)large_motor;
+    vp.smMotor = (uint8_t)small_motor;
+    scePadSetVibration(h, &vp);
+}
+
+void media_set_input_opts(int deadzone, int rumble_on) {
+    if (deadzone < 4) deadzone = 4;
+    if (deadzone > 36) deadzone = 36;
+    SDL_AtomicSet(&cfg_deadzone, deadzone);
+    SDL_AtomicSet(&cfg_rumble, rumble_on ? 1 : 0);
+    if (!rumble_on) media_rumble(0, 0);
+}
+
+void media_toast(const char *s, int len, int duration_ms) {
+    if (!guard || !s || len <= 0) return;
+    if (len >= (int)sizeof(toast_msg)) len = (int)sizeof(toast_msg) - 1;
+    if (duration_ms <= 0) duration_ms = 2200;
+    SDL_LockMutex(guard);
+    memcpy(toast_msg, s, (size_t)len);
+    toast_msg[len] = 0;
+    toast_until = ticks() + (uint32_t)duration_ms;
+    SDL_UnlockMutex(guard);
+}
 
 static void ensure_audio_open(void) {
     if (sound) {
@@ -78,7 +117,8 @@ static int decode_entry(void *unused) {
     int dst_w = surf_w > 0 ? surf_w : 1920;
     int dst_h = surf_h > 0 ? surf_h : 1080;
     int px_count = dst_w * dst_h;
-    int use_hw = (req_hwdec == 1);
+    int use_hw = (req_hwdec >= 1);
+    int high_res = (req_hwdec >= 2);
     int dec_inited = 0;
     void *hw = NULL;
     void *sw = NULL;
@@ -109,7 +149,7 @@ static int decode_entry(void *unused) {
 
         if (!dec_inited) {
             dec_inited = 1;
-            if (use_hw) hw = ps4_hwdec_open();
+            if (use_hw) hw = ps4_hwdec_open(high_res);
             if (hw) {
                 SDL_AtomicSet(&active_dec, 1);
             } else {
@@ -189,6 +229,7 @@ static int decode_entry(void *unused) {
 
 static int play_entry(void *p) {
     play_run(p);
+    media_rumble(0, 0);
     if (sound) {
         SDL_PauseAudioDevice(sound, 1);
         SDL_ClearQueuedAudio(sound);
@@ -213,7 +254,9 @@ int play_start(void *p, int hwdec) {
     surf_bshift = surface->format->Bshift;
     surf_w = surface->w;
     surf_h = surface->h;
-    req_hwdec = hwdec ? 1 : 0;
+    req_hwdec = hwdec >= 2 ? 2 : (hwdec == 1 ? 1 : 0);
+    if (SDL_AtomicGet(&cfg_deadzone) == 0) SDL_AtomicSet(&cfg_deadzone, 14);
+    media_rumble(0, 0);
 
     if (sound) {
         SDL_ClearQueuedAudio(sound);
@@ -223,6 +266,8 @@ int play_start(void *p, int hwdec) {
     memset(controls, 0, sizeof(controls));
     nkeys = 0;
     notice[0] = 0;
+    toast_msg[0] = 0;
+    toast_until = 0;
     pending_len = 0;
     frame_ready = 0;
     hid_reset_stream_state();
@@ -273,9 +318,12 @@ void *play_poll(void) {
         SDL_PauseAudioDevice(sound, 1);
         SDL_ClearQueuedAudio(sound);
     }
+    media_rumble(0, 0);
     SDL_LockMutex(guard);
     pending_len = 0;
     frame_ready = 0;
+    toast_msg[0] = 0;
+    toast_until = 0;
     SDL_UnlockMutex(guard);
     hid_reset_stream_state();
     return context;
@@ -407,7 +455,50 @@ static void draw_hud_overlay(void) {
 
     /* Footer */
     rect(x + 18, y + 203, w - 36, 1, 0x1e2c3e);
-    hud_text(x + 20, y + 211, 16, 0, w - 40, MUTED, "TOUCHPAD + OPTIONS   Menü");
+    hud_text(x + 20, y + 211, 16, 0, w - 40, MUTED, "OPTIONS+TOUCH Menü • OPTIONS+R3 Fare");
+}
+
+static void draw_hud_single_line(void) {
+    int dec = SDL_AtomicGet(&active_dec);
+    int fps = SDL_AtomicGet(&hud_fps);
+    int kbps = SDL_AtomicGet(&hud_kbps);
+    int loss = SDL_AtomicGet(&hud_loss);
+    int sw = SDL_AtomicGet(&hud_src_w);
+    int sh = SDL_AtomicGet(&hud_src_h);
+    if (sw <= 0 || sh <= 0) { sw = 1280; sh = 720; }
+    char line[128];
+    snprintf(line, sizeof(line), "%dx%d • H.264 %s • %d FPS • %d.%d Mbps • %%%d",
+             sw, sh, dec == 1 ? "HW" : (dec == 2 ? "SW" : "--"),
+             fps, kbps / 1000, (kbps % 1000) / 100, loss);
+    const int x = 28, y = 24, w = 640, h = 44;
+    rrect(x, y, w, h, 14, 0x0b121c, 212);
+    rrect_border(x, y, w, h, 14, loss > 2 ? 0xffce6c : 0x26384d, 224);
+    circle_fill(x + 20, y + 22, 5, loss > 2 ? 0xffce6c : 0x65efd1, 255);
+    hud_text(x + 36, y + 12, 19, 1, w - 50, 0xf2f6ff, line);
+}
+
+static void draw_toast_overlay(void) {
+    char copy[128];
+    copy[0] = 0;
+    SDL_LockMutex(guard);
+    if (toast_msg[0] && (int32_t)(toast_until - ticks()) > 0) {
+        strncpy(copy, toast_msg, sizeof(copy) - 1);
+        copy[sizeof(copy) - 1] = 0;
+    } else if (toast_msg[0]) {
+        toast_msg[0] = 0;
+    }
+    SDL_UnlockMutex(guard);
+    if (!copy[0]) return;
+    int len = (int)strlen(copy);
+    int est = len * 11 + 56;
+    if (est < 260) est = 260;
+    if (est > 900) est = 900;
+    int x = (surface->w - est) / 2;
+    int y = surface->h - 86;
+    rrect(x, y, est, 48, 16, 0x0c141f, 232);
+    rrect_border(x, y, est, 48, 16, 0x65efd1, 220);
+    circle_fill(x + 22, y + 24, 5, 0x65efd1, 255);
+    hud_text(x + 38, y + 14, 20, 1, est - 54, 0xf2f6ff, copy);
 }
 
 int media_show(int show_hud) {
@@ -435,7 +526,9 @@ int media_show(int show_hud) {
     SDL_LockMutex(guard);
     frame_read_idx = -1;
     SDL_UnlockMutex(guard);
-    if (show_hud) draw_hud_overlay();
+    if (show_hud == 1) draw_hud_overlay();
+    else if (show_hud == 2) draw_hud_single_line();
+    draw_toast_overlay();
     present();
     return 1;
 }
@@ -466,14 +559,21 @@ void media_input(int mode, int key, int shift) {
         next[8] = data.rightStick.y;
     }
     if (mode == 1 || mode == 2) {
+        int dz = SDL_AtomicGet(&cfg_deadzone);
+        if (dz < 4 || dz > 36) dz = 14;
         next[4] = data.leftStick.x;
         next[5] = data.leftStick.y;
+        next[7] = data.rightStick.x;
+        next[8] = data.rightStick.y;
         for (int i = 4; i < 9; i++) {
-            if (i != 6 && abs(next[i] - 128) < 12) next[i] = 128;
+            if (i != 6 && abs(next[i] - 128) < dz) next[i] = 128;
         }
     }
     if (mode == 2) {
-        next[10] = ((b & ORBIS_PAD_BUTTON_CROSS) ? 1 : 0) | ((b & ORBIS_PAD_BUTTON_CIRCLE) ? 2 : 0);
+        next[10] = ((b & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_R1)) ? 1 : 0)
+                 | ((b & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_L1)) ? 2 : 0)
+                 | ((b & ORBIS_PAD_BUTTON_UP) ? 4 : 0)
+                 | ((b & ORBIS_PAD_BUTTON_DOWN) ? 8 : 0);
     }
     SDL_LockMutex(guard);
     memcpy(controls, next, 13);
@@ -489,8 +589,13 @@ int pad_menu_combo(void) {
     memset(&pad_buf, 0, sizeof(pad_buf));
     int h = scePadGetHandle(uid, ORBIS_PAD_PORT_TYPE_STANDARD, 0);
     if (h < 0 || scePadReadState(h, &pad_buf.d) < 0 || !pad_buf.d.connected) return 0;
-    unsigned mask = ORBIS_PAD_BUTTON_TOUCH_PAD | ORBIS_PAD_BUTTON_OPTIONS;
-    return (pad_buf.d.buttons & mask) == mask ? 1 : 0;
+    unsigned b = pad_buf.d.buttons;
+    if (!(b & ORBIS_PAD_BUTTON_OPTIONS)) return 0;
+    if (b & ORBIS_PAD_BUTTON_TOUCH_PAD) return 1;
+    if (b & ORBIS_PAD_BUTTON_R3) return 2;
+    if (b & ORBIS_PAD_BUTTON_TRIANGLE) return 3;
+    if (b & ORBIS_PAD_BUTTON_SQUARE) return 4;
+    return 0;
 }
 
 void media_controls(unsigned char *out) {

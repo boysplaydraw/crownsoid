@@ -215,15 +215,18 @@ impl Peer {
         ws.send(&data.dump())
     }
 }
-fn control_path(query: &str, prefs: [usize; 4], codec: &str) -> String {
+const KB_LANG_CODES: [&str; 3] = ["en", "tr", "de"];
+const KB_LANG_WIN: [u32; 3] = [1033, 1055, 1031];
+fn control_path(query: &str, prefs: [usize; 4], codec: &str, kb_lang: usize) -> String {
     let (w, h) = [(1920, 1080), (2560, 1440), (3840, 2160), (1280, 720)][prefs[0]];
     let fps = [60, 90, 120, 30][prefs[1]];
+    let lang = KB_LANG_CODES[kb_lang.min(KB_LANG_CODES.len() - 1)];
     let extra = match codec {
         "av1" => "&codec=av1",
         "h265" => "&codec=h265",
         _ => "",
     };
-    format!("/?{query}&x={w}&y={h}&lang=en&refreshRate={fps}&rtcEngine=webrtc&clientType=web&devType=desktop&os=win&rtcAudio=pcm{extra}")
+    format!("/?{query}&x={w}&y={h}&lang={lang}&refreshRate={fps}&rtcEngine=webrtc&clientType=web&devType=desktop&os=win&rtcAudio=pcm{extra}")
 }
 fn control(ws: &Socket, msg: &JsonValue, link: &Link, codec: &str) -> Result<bool> {
     let fps = [60, 90, 120, 30][link.prefs[1]];
@@ -231,11 +234,12 @@ fn control(ws: &Socket, msg: &JsonValue, link: &Link, codec: &str) -> Result<boo
         (Some("stream"), Some("getstatus")) => {
             let mut params = object! {"type":"web","ver":"crownsoid","gpu":"unknown","proto":1,
             "framerate_max":fps,"bitrate_max":u32::from(link.mbps)*1000000,
-            "hdr":false,"cursor_zip":false,"filler":false,"beta":0,"rtcEngine":"webrtc","rtcAudio":"pcm","network_type":"unknown"};
+            "hdr":link.hdr,"cursor_zip":false,"filler":false,"beta":0,"rtcEngine":"webrtc","rtcAudio":"pcm","network_type":"unknown"};
             if !codec.is_empty() {
                 params["codec"] = codec.into()
             }
-            ws.send(r#"{"type":"keyboard","action":"language","code":1033}"#)?;
+            let code = KB_LANG_WIN[link.kb_lang.min(KB_LANG_WIN.len() - 1)];
+            ws.send(&object! {"type":"keyboard","action":"language","code":code}.dump())?;
             ws.send(
                 &object! {"type":"stream","action":"status","value":"ok","params":params}.dump(),
             )?;
@@ -352,14 +356,14 @@ pub(crate) fn run(link: &Link, ticket: Ticket) -> Result<()> {
     };
     let ws = match Socket::connect(
         &ticket.host,
-        &control_path(&ticket.query, link.prefs, requested),
+        &control_path(&ticket.query, link.prefs, requested, link.kb_lang),
     ) {
         Err(_) if !requested.is_empty() && !link.stopped() => {
             requested = "";
             link.note("Yayın bağlantısı H.264 ile tekrar deneniyor...");
             Socket::connect(
                 &ticket.host,
-                &control_path(&ticket.query, link.prefs, requested),
+                &control_path(&ticket.query, link.prefs, requested, link.kb_lang),
             )?
         }
         other => other?,
@@ -553,9 +557,9 @@ pub(crate) fn run(link: &Link, ticket: Ticket) -> Result<()> {
 }
 #[test]
 fn control_query_and_ice() {
-    let s = control_path("sessionId=xyz&sig=aa", [2, 3, 3, 0], "av1");
-    assert!(control_path("sessionId=x", [0, 0, 2, 1], "h265").ends_with("codec=h265"));
-    assert!(s.starts_with("/?sessionId=xyz&sig=aa&x=3840&y=2160"));
+    let s = control_path("sessionId=xyz&sig=aa", [2, 3, 3, 0], "av1", 1);
+    assert!(control_path("sessionId=x", [0, 0, 2, 1], "h265", 0).ends_with("codec=h265"));
+    assert!(s.starts_with("/?sessionId=xyz&sig=aa&x=3840&y=2160&lang=tr"));
     assert!(s.contains("refreshRate=30") && s.ends_with("codec=av1"));
     assert_eq!(
         candidates("v=0\r\nm=video 9\r\na=mid:0\r\na=candidate:1 x\r\n").len(),
