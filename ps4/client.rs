@@ -85,7 +85,7 @@ impl Default for Session{
     fn default()->Self{
         Self{
             auth:String::new(),extra:String::new(),refresh:String::new(),
-            res:0,fps:0,mbps:15,hwdec:0,hud:0,auto_update:1,
+            res:0,fps:0,mbps:15,hwdec:1,hud:0,auto_update:1,
             kb_lang:0,deadzone:1,rumble:1,diag_log:1,
             favorites:Vec::new(),
             last:None,
@@ -94,7 +94,15 @@ impl Default for Session{
 }
 fn res_name(r:u8)->&'static str{if r==1{"1920x1080"}else{"1280x720 (Önerilen)"}}
 fn fps_name(f:u8)->&'static str{if f==1{"30 FPS"}else{"60 FPS"}}
-fn dec_name(hwdec:u8)->&'static str{if hwdec==1{"Donanım (Videodec2 • Deneysel)"}else{"Yazılım (OpenH264 + SSE2 • Önerilen)"}}
+fn dec_name(hwdec:u8)->&'static str{if hwdec==1{"Donanım (Videodec2 • Varsayılan)"}else{"Yazılım (OpenH264 + SSE2)"}}
+fn mouse_stick_delta(axis:u8)->i32{
+    let n=(axis as i32-128) as f32/127.0;
+    if n==0.0{return 0}
+    let mag=n.abs();
+    let curved=mag*0.35+mag*mag*0.65;
+    let step=((curved*18.0+0.5) as i32).max(1);
+    if n<0.0{-step}else{step}
+}
 fn hud_name(hud:u8)->&'static str{match hud{1=>"Ayrıntılı",2=>"Tek satır",_=>"Kapalı"}}
 fn kb_lang_name(lang:u8)->&'static str{match lang{1=>"Türkçe Q (1055)",2=>"Deutsch (1031)",_=>"EN-US (1033)"}}
 fn kb_lang_code(lang:u8)->&'static str{match lang{1=>"tr",2=>"de",_=>"en"}}
@@ -213,8 +221,8 @@ impl Session{
         s.res=if num(v,&["res"])==1{1}else{0};
         s.fps=if num(v,&["fps"])==1{1}else{0};
         s.mbps=valid_mbps(num(v,&["mbps"]) as u8);
-        // Default to safe software decoder (0); ignore stale legacy "dec": 0 from v01.03..v01.05.
-        s.hwdec=if num(v,&["hwdec"])==1{1}else{0};
+        // Default to hardware decoder (Videodec2 = 1) unless explicitly saved as software (0).
+        s.hwdec=match v.get("hwdec").and_then(Value::as_u64){Some(0)=>0,_=>1};
         s.hud=match v.get("hud").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
         s.auto_update=match v.get("auto_update").and_then(Value::as_u64){Some(0)=>0,_=>1};
         s.kb_lang=match v.get("kb_lang").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
@@ -232,8 +240,93 @@ impl Session{
         Some(s)
     }
 }
+fn mouse_wheel_delta(up:bool)->i32{if up{-1}else{1}}
+fn char_to_vk_shift(ch:char,shift_on:bool)->Option<(u8,bool)>{
+    match ch{
+        'A'..='Z'=>Some((ch as u8,shift_on)),
+        '0'..='9'=>Some((ch as u8,false)),
+        'Ç'=>Some((b'C',shift_on)),
+        'Ğ'=>Some((b'G',shift_on)),
+        'İ'=>Some((b'I',shift_on)),
+        'Ö'=>Some((b'O',shift_on)),
+        'Ş'=>Some((b'S',shift_on)),
+        'Ü'=>Some((b'U',shift_on)),
+        '!'=>Some((b'1',true)),'@'=>Some((b'2',true)),'#'=>Some((b'3',true)),
+        '$'=>Some((b'4',true)),'%'=>Some((b'5',true)),'^'=>Some((b'6',true)),
+        '&'=>Some((b'7',true)),'*'=>Some((b'8',true)),'('=>Some((b'9',true)),')'=>Some((b'0',true)),
+        '-'=>Some((189,false)),'_'=>Some((189,true)),'='=>Some((187,false)),'+'=>Some((187,true)),
+        '['=>Some((219,false)),'{'=>Some((219,true)),']'=>Some((221,false)),'}'=>Some((221,true)),
+        ';'=>Some((186,false)),':'=>Some((186,true)),'\''=>Some((222,false)),'"'=>Some((222,true)),
+        ','=>Some((188,false)),'<'=>Some((188,true)),'.'=>Some((190,false)),'>'=>Some((190,true)),
+        '/'=>Some((191,false)),'?'=>Some((191,true)),'\\'=>Some((220,false)),'|'=>Some((220,true)),
+        '`'=>Some((192,false)),'~'=>Some((192,true)),
+        ' '=>Some((32,false)),
+        _=>None,
+    }
+}
+fn valid_cover_url(raw:&str)->Option<String>{
+    let s=raw.trim();
+    if s.is_empty() || s.len()>=2048{return None}
+    let url=if s.starts_with("//"){
+        format!("https:{s}")
+    }else if s.starts_with('/'){
+        format!("https://cloud.boosteroid.com{s}")
+    }else{
+        s.to_string()
+    };
+    let rest=url.strip_prefix("https://")?;
+    let slash=rest.find('/')?;
+    let (host,path)=rest.split_at(slash);
+    if host.is_empty() || !host.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'.'||b==b'-'){
+        return None;
+    }
+    if path.is_empty() || path.chars().any(|c|c.is_control()||c.is_whitespace()){
+        return None;
+    }
+    Some(url)
+}
+fn is_webp_url(url:&str)->bool{
+    let base=url.split(['?','#']).next().unwrap_or(url);
+    let len=base.len();
+    len>=5 && base[len-5..].eq_ignore_ascii_case(".webp")
+}
+fn collect_cover_urls(v:&Value,depth:u8,fallback:&mut Option<String>)->Option<String>{
+    if depth>3{return None}
+    if let Some(s)=v.as_str(){
+        if let Some(url)=valid_cover_url(s){
+            if !is_webp_url(&url){return Some(url)}
+            if fallback.is_none(){*fallback=Some(url);}
+        }
+        return None;
+    }
+    if let Some(arr)=v.as_array(){
+        for item in arr.iter().take(16){
+            if let Some(url)=collect_cover_urls(item,depth+1,fallback){return Some(url)}
+        }
+        return None;
+    }
+    if let Some(obj)=v.as_object(){
+        for k in ["url","src","imageUrl","cover","poster","medium","large","original","image","path"]{
+            if let Some(child)=obj.get(k){
+                if let Some(url)=collect_cover_urls(child,depth+1,fallback){return Some(url)}
+            }
+        }
+    }
+    None
+}
+fn find_cover_url(v:&Value)->String{
+    let mut fallback=None;
+    for k in ["cover","coverUrl","cover_url","poster","posterUrl","poster_url",
+        "image","imageUrl","image_url","thumbnail","banner","backgroundImage","background",
+        "media","images","assets","icon","logo"]{
+        if let Some(child)=v.get(k){
+            if let Some(url)=collect_cover_urls(child,0,&mut fallback){return url}
+        }
+    }
+    fallback.unwrap_or_default()
+}
 #[derive(Clone,Default)]
-struct Game {id:u64,title:String,store:String,description:String}
+struct Game {id:u64,title:String,store:String,description:String,cover:String}
 fn game(v:&Value)->Option<Game>{
     let d=data(v);
     let g=["application","game","app","item","entry"].iter().filter_map(|k|d.get(*k)).find(|x|x.is_object()).unwrap_or(d);
@@ -242,8 +335,9 @@ fn game(v:&Value)->Option<Game>{
     if id==0 || title.is_empty(){return None}
     let store=field(g,&["store","platform","storeName"]);
     let description=field(g,&["description","summary","shortDescription"]);
+    let cover=find_cover_url(g);
     Some(Game{id,title:title.chars().take(150).collect(),store:store.chars().take(40).collect(),
-        description:description.chars().take(900).collect()})
+        description:description.chars().take(900).collect(),cover})
 }
 #[derive(Clone,Debug,PartialEq)]
 struct PingResult {label:String,host:String,avg_ms:u32,jitter_ms:u32}
@@ -311,7 +405,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.15";
+const PS4_RELEASE_VER:&str="0.1.16";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String}
 fn parse_ver_triplet(raw:&str)->Option<(u32,u32,u32)>{
@@ -446,11 +540,19 @@ mod tests {
         assert_eq!(restored.hwdec,0);
         assert_eq!(restored.hud,1);
         assert_eq!(restored.last.as_ref().map(|a|(a.app,a.sid.as_str(),a.name.as_str())),Some((77,"sid-77","Game")));
-        assert_eq!(Session::default().hwdec,0);
-        assert_eq!(Session::local(&json!({"access_token":"abc","dec":0})).unwrap().hwdec,0);
+        assert_eq!(Session::default().hwdec,1);
+        assert_eq!(Session::local(&json!({"access_token":"abc"})).unwrap().hwdec,1);
+        assert_eq!(Session::local(&json!({"access_token":"abc","hwdec":0})).unwrap().hwdec,0);
         let hw=Session::local(&json!({"access_token":"abc","hwdec":1})).unwrap();
         assert_eq!(hw.hwdec,1);
         assert_eq!(prev_mbps(10),35);assert_eq!(prev_mbps(25),15);
+    }
+    #[test] fn mouse_stick_curve_is_smooth_and_symmetric(){
+        assert_eq!(mouse_stick_delta(128),0);
+        assert!(mouse_stick_delta(160)>0 && mouse_stick_delta(255)>mouse_stick_delta(160));
+        assert_eq!(mouse_stick_delta(255),18);
+        assert_eq!(mouse_stick_delta(1),-18);
+        assert_eq!(mouse_stick_delta(128-32),-mouse_stick_delta(128+32));
     }
     #[test] fn opennow_ps4_prefs_and_favorites_roundtrip(){
         let old=Session::local(&json!({"access_token":"abc"})).unwrap();
@@ -475,5 +577,30 @@ mod tests {
         let safe=sanitize_diag_line("Authorization: Bearer secret123 ?token=abc&sig=xyz&sessionId=sid99");
         assert!(!safe.contains("secret123") && !safe.contains("abc") && !safe.contains("xyz") && !safe.contains("sid99"));
         assert!(safe.contains("***"));
+    }
+    #[test] fn cover_url_extraction_and_validation(){
+        assert_eq!(find_cover_url(&json!({"cover":"https://cdn.example.com/a.jpg"})),"https://cdn.example.com/a.jpg");
+        assert_eq!(find_cover_url(&json!({"cover":"//cdn.example.com/b.png"})),"https://cdn.example.com/b.png");
+        assert_eq!(find_cover_url(&json!({"poster":"/images/c.jpg"})),"https://cloud.boosteroid.com/images/c.jpg");
+        assert_eq!(find_cover_url(&json!({"images":[{"url":"https://cdn.example.com/d.webp"},{"url":"https://cdn.example.com/e.png"}]})),"https://cdn.example.com/e.png");
+        assert_eq!(find_cover_url(&json!({"media":{"cover":{"large":"https://cdn.example.com/f.jpg"}}})),"https://cdn.example.com/f.jpg");
+        assert_eq!(find_cover_url(&json!({"cover":"http://insecure.example.com/x.jpg"})),"");
+        assert_eq!(find_cover_url(&json!({"cover":"https://cdn.example.com/bad url.jpg"})),"");
+        assert_eq!(find_cover_url(&json!({"cover":"https://cdn.example.com/only.webp?v=1"})),"https://cdn.example.com/only.webp?v=1");
+        let g=game(&json!({"id":99,"name":"Test","coverUrl":"https://cdn.example.com/99.jpg"})).unwrap();
+        assert_eq!(g.cover,"https://cdn.example.com/99.jpg");
+    }
+    #[test] fn virtual_keyboard_vk_and_wheel_delta(){
+        assert_eq!(char_to_vk_shift('A',false),Some((b'A',false)));
+        assert_eq!(char_to_vk_shift('A',true),Some((b'A',true)));
+        assert_eq!(char_to_vk_shift('7',true),Some((b'7',false)));
+        assert_eq!(char_to_vk_shift('@',false),Some((b'2',true)));
+        assert_eq!(char_to_vk_shift('_',false),Some((189,true)));
+        assert_eq!(char_to_vk_shift('-',false),Some((189,false)));
+        assert_eq!(char_to_vk_shift('.',false),Some((190,false)));
+        assert_eq!(char_to_vk_shift('?',false),Some((191,true)));
+        assert_eq!(char_to_vk_shift('Ş',true),Some((b'S',true)));
+        assert_eq!(mouse_wheel_delta(true),-1);
+        assert_eq!(mouse_wheel_delta(false),1);
     }
 }

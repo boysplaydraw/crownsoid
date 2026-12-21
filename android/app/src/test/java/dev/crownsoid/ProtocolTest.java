@@ -46,6 +46,24 @@ public class ProtocolTest {
         assertTrue(move.getBoolean("isVisible"));
         assertEquals(0,move.getInt("offsetX"));
     }
+    @Test public void gamepadMouseStickCurveAndKeyHoldTiming(){
+        assertEquals(0f,Input.mouseStickDelta(0f),0.0001f);
+        assertEquals(-Input.mouseStickDelta(0.5f),Input.mouseStickDelta(-0.5f),0.0001f);
+        assertEquals(1f,Input.mouseStickDelta(1f),0.0001f);
+        assertEquals(-1f,Input.mouseStickDelta(-1f),0.0001f);
+        assertTrue(Input.mouseStickDelta(0.5f)<0.5f);
+        assertTrue(Input.KEY_HOLD_MS>=30L);
+        assertTrue(Input.KEY_GAP_MS>=15L);
+        assertArrayEquals(new int[]{50,1},Input.charToVk('@'));
+        assertArrayEquals(new int[]{189,1},Input.charToVk('_'));
+        assertArrayEquals(new int[]{189,0},Input.charToVk('-'));
+        assertArrayEquals(new int[]{190,0},Input.charToVk('.'));
+        assertArrayEquals(new int[]{191,1},Input.charToVk('?'));
+        assertArrayEquals(new int[]{191,0},Input.charToVk('/'));
+        assertArrayEquals(new int[]{186,1},Input.charToVk(':'));
+        assertArrayEquals(new int[]{187,1},Input.charToVk('+'));
+        assertArrayEquals(new int[]{187,0},Input.charToVk('='));
+    }
     @Test public void clipboardAndKeystrokesPreserveCodes() throws Exception {
         String value="0012Ab";
         org.json.JSONObject payload=Stream.clipboardPaste(value);

@@ -12,13 +12,15 @@ import java.util.function.Consumer;
 final class TouchControls extends FrameLayout implements InputManager.InputDeviceListener {
     private final InputManager devices;
     private final Runnable menu,openIme,pip;
+    private Runnable toggleHud;
     private final boolean systemKeys;
+    void setHudToggle(Runnable r){this.toggleHud=r;}
     void editTarget(){if(systemKeys)openIme.run();}
     boolean canEdit(){return systemKeys;}
     private final Set<Runnable> releases=new HashSet<>();
     private Input input;
     private int mode;
-    private boolean shown,closed,shiftOn,haptics=true;
+    private boolean shown,closed,shiftOn,symOn,haptics=true;
     private float controlScale=1.0f;
     private static final int MINT=0xff65efd1,DARK=0xff081420;
     static boolean externalControls(int sources,int keyboardType,boolean virtual){
@@ -67,8 +69,14 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
         releases.clear();
         if(input!=null)input.releaseTouch();
     }
+    void openKeyboard(){
+        if(closed)return;
+        mode=1;
+        shown=true;
+        rebuild();
+    }
     void close(){
-        closed=true;release();
+        closed=true;symOn=false;shiftOn=false;release();
         if(input==null)devices.unregisterInputDeviceListener(this);
         input=null;removeAllViews();
     }
@@ -216,17 +224,27 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
             holdStyled(v,0x99111924,0x88223044,false,down->input.virtualKey(code,down));
             cursorX+=kw;
         }
-        String[][] rows={
+        String[][] rows=symOn?new String[][]{
+            {"!","@","#","$","%","^","&","*","(",")","⌫"},
+            {"-","_","=","+","[","]","{","}",";",":"},
+            {"'","\"",",",".","<",">","/","?","\\","Enter"},
+            {"ABC","|","`","~","@",".","-","_","/","Boşluk"}
+        }:new String[][]{
             {"1","2","3","4","5","6","7","8","9","0","⌫"},
             {"Q","W","E","R","T","Y","U","I","O","P"},
             {"A","S","D","F","G","H","J","K","L","Enter"},
-            {"Shift","Z","X","C","V","B","N","M",".","Boşluk"}
+            {"Shift","#@!","Z","X","C","V","B","N","M",".","Boşluk"}
         };
-        int[][] codes={
+        int[][] codes=symOn?new int[][]{
+            {0,0,0,0,0,0,0,0,0,0,8},
+            {0,0,0,0,0,0,0,0,0,0},
+            {0,0,0,0,0,0,0,0,0,13},
+            {-1,0,0,0,0,0,0,0,0,32}
+        }:new int[][]{
             {49,50,51,52,53,54,55,56,57,48,8},
             {81,87,69,82,84,89,85,73,79,80},
             {65,83,68,70,71,72,74,75,76,13},
-            {160,90,88,67,86,66,78,77,190,32}
+            {160,-1,90,88,67,86,66,78,77,190,32}
         };
         for(int r=0;r<rows.length;r++){
             float ry=top+dp(5)+(r+1.5f)*rowH;
@@ -234,19 +252,41 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
             float unitW=(w-dp(16))/cols;
             for(int c=0;c<cols;c++){
                 int code=codes[r][c];
+                String raw=rows[r][c];
                 float cx=dp(8)+(c+.5f)*unitW;
                 if(code==160){
-                    TextView shift=labelStyled(rows[r][c],cx,ry,unitW-dp(2),rowH-dp(3),false,
+                    TextView shift=labelStyled(raw,cx,ry,unitW-dp(2),rowH-dp(3),false,
                         shiftOn?MINT:0x99111924,shiftOn?MINT:0x88223044);
                     shift.setTextColor(shiftOn?DARK:Color.WHITE);
                     shift.setOnClickListener(view->{
                         shiftOn=!shiftOn;
-                        shift.setTextColor(shiftOn?DARK:Color.WHITE);
-                        shift.setBackground(pill(shiftOn?MINT:0x99111924,shiftOn?MINT:0x88223044,dp(7)));
+                        rebuild();
+                    });
+                }else if(code==-1){
+                    TextView symBtn=labelStyled(raw,cx,ry,unitW-dp(2),rowH-dp(3),false,
+                        symOn?MINT:0xcc12332e,symOn?MINT:0xbb65efd1);
+                    symBtn.setTextColor(symOn?DARK:MINT);
+                    symBtn.setOnClickListener(view->{
+                        symOn=!symOn;
+                        rebuild();
+                    });
+                }else if(symOn && code==0 && raw.length()==1){
+                    int[] mapped=Input.charToVk(raw.charAt(0));
+                    if(mapped==null)continue;
+                    TextView v=labelStyled(raw,cx,ry,unitW-dp(2),rowH-dp(3),false,0x99111924,0x88223044);
+                    holdStyled(v,0x99111924,0x88223044,false,down->{
+                        if(down){
+                            if(mapped[1]==1)input.virtualKey(160,true);
+                            input.virtualKey(mapped[0],true);
+                        }else{
+                            input.virtualKey(mapped[0],false);
+                            if(mapped[1]==1)input.virtualKey(160,false);
+                        }
                     });
                 }else{
                     boolean isLetter=code>=65 && code<=90;
-                    TextView v=labelStyled(rows[r][c],cx,ry,unitW-dp(2),rowH-dp(3),false,0x99111924,0x88223044);
+                    String shownLabel=(!symOn && isLetter && !shiftOn)?raw.toLowerCase(java.util.Locale.ROOT):raw;
+                    TextView v=labelStyled(shownLabel,cx,ry,unitW-dp(2),rowH-dp(3),false,0x99111924,0x88223044);
                     holdStyled(v,0x99111924,0x88223044,false,down->{
                         if(down && shiftOn && isLetter){
                             input.virtualKey(160,true);
@@ -291,25 +331,30 @@ final class TouchControls extends FrameLayout implements InputManager.InputDevic
             handle.setOnClickListener(view->show(true));
             return;
         }
-        String[] tools=pip==null?new String[]{"Pad","Klavye","Fare","Menü","Gizle"}:
-            new String[]{"Pad","Klavye","Fare","Menü","Gizle","PiP"};
-        float step=Math.min(dp(64),(w-dp(20))/tools.length);
+        java.util.List<String> toolList=new java.util.ArrayList<>(java.util.Arrays.asList("Pad","Klavye","Fare"));
+        if(toggleHud!=null)toolList.add("FPS");
+        toolList.add("Menü");
+        toolList.add("Gizle");
+        if(pip!=null)toolList.add("PiP");
+        String[] tools=toolList.toArray(new String[0]);
+        float step=Math.min(dp(58),(w-dp(16))/tools.length);
         float barW=step*tools.length+dp(6);
         View barBg=new View(getContext());
         barBg.setBackground(pill(0xcc0c131c,0x88223044,dp(9)));
         place(barBg,w/2,dp(21),barW,dp(34));
         for(int i=0;i<tools.length;i++){
-            int n=i;
-            boolean active=i==mode && i<3;
-            TextView v=labelStyled(tools[i],w/2+(i-(tools.length-1)/2f)*step,dp(21),step-dp(3),dp(28),false,
+            String lbl=tools[i];
+            boolean active=(lbl.equals("Pad") && mode==0) || (lbl.equals("Klavye") && mode==1) || (lbl.equals("Fare") && mode==2);
+            TextView v=labelStyled(lbl,w/2+(i-(tools.length-1)/2f)*step,dp(21),step-dp(3),dp(28),false,
                 active?0xcc12332e:0x00000000,active?0xcc65efd1:0x00000000);
             if(active)v.setTextColor(MINT);
             v.setOnClickListener(view->{
-                if(n==5){release();pip.run();}
-                else if(n==1 && systemKeys){release();openIme.run();}
-                else if(n==4){shiftOn=false;show(false);}
-                else if(n==3){release();menu.run();}
-                else {mode=n;rebuild();}
+                if("PiP".equals(lbl)){release();pip.run();}
+                else if("FPS".equals(lbl)){if(toggleHud!=null)toggleHud.run();}
+                else if("Klavye".equals(lbl) && systemKeys){release();openIme.run();}
+                else if("Gizle".equals(lbl)){shiftOn=false;symOn=false;show(false);}
+                else if("Menü".equals(lbl)){release();menu.run();}
+                else {mode="Pad".equals(lbl)?0:("Klavye".equals(lbl)?1:2);rebuild();}
             });
         }
         if(mode==0)gamepad(w,h);

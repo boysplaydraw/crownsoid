@@ -22,13 +22,32 @@ final class Input implements InputManager.InputDeviceListener {
     private static final int[] AXES={MotionEvent.AXIS_X,MotionEvent.AXIS_Y,MotionEvent.AXIS_LTRIGGER,
         MotionEvent.AXIS_Z,MotionEvent.AXIS_RZ,MotionEvent.AXIS_RTRIGGER};
 
+    static final long KEY_HOLD_MS = 40L, KEY_GAP_MS = 20L;
+    private static final int MAX_KEY_QUEUE = 256;
     private final TouchControls controls;
     private boolean physical,registered,closed,fillScale;
     private boolean fingerMouse=true,fingerMouseWithPad=true,directClick=true,haptics=true,gamepadMouseMode;
-    private boolean controllerRumble=true,startHeld;
+    private boolean controllerRumble=true,startHeld,l3Held,r3Held,l2ClickDown,r2ClickDown;
+    private float cursorNx=0.5f,cursorNy=0.5f;
     private float touchSensitivity=1.0f,deadzone=0.10f;
     private long lastWheelTime;
+    private final java.util.ArrayDeque<int[]> keyQueue=new java.util.ArrayDeque<>();
+    private boolean keyBusy;
+    private int activeVk,activeShift;
+    private final Runnable keyReleaseTask=this::releaseQueuedKey;
+    private final Runnable keyNextTask=this::finishKeyGap;
+    interface CursorListener { void onCursor(float nx,float ny); }
     Runnable onMouseModeToggle;
+    CursorListener onCursorMove;
+    boolean hasGamepad(){return device>=0;}
+    float cursorX(){return cursorNx;}
+    float cursorY(){return cursorNy;}
+    static float mouseStickDelta(float axis){
+        if(axis==0f)return 0f;
+        float mag=Math.min(1f,Math.abs(axis));
+        float curved=mag*0.35f+mag*mag*0.65f;
+        return axis<0f?-curved:curved;
+    }
     void setVideoSize(int w,int h){if(w>0 && h>0){videoW=w;videoH=h;}}
     void setFillScale(boolean fill){this.fillScale=fill;}
     void setGamepadOptions(float deadzone,boolean rumble){
@@ -54,8 +73,30 @@ final class Input implements InputManager.InputDeviceListener {
         this.haptics=haptics;
     }
     void setGamepadMouseMode(boolean on){
+        if(this.gamepadMouseMode==on)return;
         this.gamepadMouseMode=on;
-        if(on)neutral();
+        if(on){
+            neutral();
+            l2ClickDown=false;r2ClickDown=false;
+            if(!closed){
+                sendCursorPos();
+                CursorListener cb=onCursorMove;
+                if(cb!=null)cb.onCursor(cursorNx,cursorNy);
+            }
+        }else{
+            if(l2ClickDown){l2ClickDown=false;mouseButton(2,false);}
+            if(r2ClickDown){r2ClickDown=false;mouseButton(0,false);}
+            syncMouseButtons(0);
+            CursorListener cb=onCursorMove;
+            if(cb!=null)cb.onCursor(cursorNx,cursorNy);
+        }
+    }
+    private void sendCursorPos(){
+        if(closed)return;
+        pendingNx=cursorNx;pendingNy=cursorNy;pendingDx=0;pendingDy=0;hasPendingMove=false;
+        lastMoveTime=SystemClock.uptimeMillis();
+        stream.input(obj("type","mouse","action","move","X",cursorNx,"Y",cursorNy,
+            "offsetX",0,"offsetY",0,"isVisible",true));
     }
     boolean isGamepadMouseMode(){return gamepadMouseMode;}
     static float[] mapPoint(float px,float py,int viewW,int viewH,int videoW,int videoH){
@@ -132,12 +173,37 @@ final class Input implements InputManager.InputDeviceListener {
         }
         return true;
     }
+    void enqueueKey(int vk,boolean shift){
+        if(closed || vk==0 || keyQueue.size()>=MAX_KEY_QUEUE)return;
+        keyQueue.addLast(new int[]{vk,shift?1:0});
+        pumpKeyQueue();
+    }
+    private void pumpKeyQueue(){
+        if(closed || keyBusy || keyQueue.isEmpty())return;
+        int[] next=keyQueue.pollFirst();
+        if(next==null)return;
+        keyBusy=true;
+        activeVk=next[0];
+        activeShift=next[1];
+        if(activeShift==1)virtualKey(160,true);
+        virtualKey(activeVk,true);
+        controls.postDelayed(keyReleaseTask,KEY_HOLD_MS);
+    }
+    private void releaseQueuedKey(){
+        if(closed || activeVk==0){keyBusy=false;return;}
+        virtualKey(activeVk,false);
+        if(activeShift==1)virtualKey(160,false);
+        activeVk=0;activeShift=0;
+        controls.postDelayed(keyNextTask,KEY_GAP_MS);
+    }
+    private void finishKeyGap(){
+        keyBusy=false;
+        pumpKeyQueue();
+    }
     void typeChar(char ch){
         int[] mapped=charToVk(ch);
         if(mapped==null)return;
-        if(mapped[1]==1)virtualKey(160,true);
-        keyPair(mapped[0]);
-        if(mapped[1]==1)virtualKey(160,false);
+        enqueueKey(mapped[0],mapped[1]==1);
     }
     static boolean hardware(InputManager devices){
         for(int id:devices.getInputDeviceIds()){
@@ -229,7 +295,18 @@ final class Input implements InputManager.InputDeviceListener {
         if(stream.pad>=0)stream.input(obj("type","controller","action","disconnected","id",stream.pad));
         stream.pad=-1;
     }
-    void close(){rumble(0,0);releaseTouch();closed=true;stream.padReady=null;stream.rumbleListener=null;onMouseModeToggle=null;devices.unregisterInputDeviceListener(this);detach();}
+    void close(){
+        controls.removeCallbacks(keyReleaseTask);
+        controls.removeCallbacks(keyNextTask);
+        keyQueue.clear();
+        if(activeVk!=0){
+            virtualKey(activeVk,false);
+            if(activeShift==1)virtualKey(160,false);
+            activeVk=0;activeShift=0;
+        }
+        keyBusy=false;
+        rumble(0,0);releaseTouch();closed=true;stream.padReady=null;stream.rumbleListener=null;onMouseModeToggle=null;onCursorMove=null;devices.unregisterInputDeviceListener(this);detach();
+    }
     public void onInputDeviceAdded(int id){scan();}
     public void onInputDeviceChanged(int id){scan();}
     public void onInputDeviceRemoved(int id){scan();}
@@ -240,7 +317,11 @@ final class Input implements InputManager.InputDeviceListener {
         boolean down=action==KeyEvent.ACTION_DOWN;
         if(e.getRepeatCount()>0)return true;
         if(k==KeyEvent.KEYCODE_BUTTON_START)startHeld=down;
-        if(down && startHeld && k==KeyEvent.KEYCODE_BUTTON_THUMBR && e.getDeviceId()==device && device>=0){
+        if(k==KeyEvent.KEYCODE_BUTTON_THUMBL)l3Held=down;
+        if(k==KeyEvent.KEYCODE_BUTTON_THUMBR)r3Held=down;
+        boolean startToggle=down && startHeld && k==KeyEvent.KEYCODE_BUTTON_THUMBR;
+        boolean stickToggle=down && ((l3Held && k==KeyEvent.KEYCODE_BUTTON_THUMBR) || (r3Held && k==KeyEvent.KEYCODE_BUTTON_THUMBL));
+        if((startToggle || stickToggle) && e.getDeviceId()==device && device>=0){
             setGamepadMouseMode(!gamepadMouseMode);
             Runnable cb=onMouseModeToggle;
             if(cb!=null)cb.run();
@@ -249,9 +330,23 @@ final class Input implements InputManager.InputDeviceListener {
         int button=pad(k);
         if(e.getDeviceId()==device && device>=0 && button>0){
             if(gamepadMouseMode){
-                if(button==1 || button==6){mouseButton(0,down);return true;}
-                if(button==2 || button==5){mouseButton(2,down);return true;}
-                if(down && (button==13 || button==15)){wheel(button==13?-1:1);return true;}
+                if(button==1 || button==6 || button==12){
+                    sendCursorPos();
+                    if(button==12)r2ClickDown=down;
+                    mouseButton(0,down);
+                    return true;
+                }
+                if(button==2 || button==5 || button==11){
+                    sendCursorPos();
+                    if(button==11)l2ClickDown=down;
+                    mouseButton(2,down);
+                    return true;
+                }
+                if(down && (button==13 || button==15)){
+                    sendCursorPos();
+                    wheel(button==13?-1:1);
+                    return true;
+                }
                 return true;
             }
             button(button,down);
@@ -263,8 +358,7 @@ final class Input implements InputManager.InputDeviceListener {
         return true;
     }
     void keyPair(int vk){
-        for(boolean down:new boolean[]{true,false})
-            stream.input(obj("type","keyboard","action","button","isPressed",down,"code",vk));
+        enqueueKey(vk,false);
     }
     private void axis(int i,float value){
         int v=Math.round(Math.max(-1,Math.min(1,value))*32767);
@@ -304,25 +398,41 @@ final class Input implements InputManager.InputDeviceListener {
         if(e.isFromSource(InputDevice.SOURCE_JOYSTICK)){
             if(e.getDeviceId()!=device || stream.pad<0)return true;
             if(gamepadMouseMode){
-                float rx=e.getAxisValue(MotionEvent.AXIS_Z),ry=e.getAxisValue(MotionEvent.AXIS_RZ);
+                long nowMs=SystemClock.uptimeMillis();
                 float lx=e.getAxisValue(MotionEvent.AXIS_X),ly=e.getAxisValue(MotionEvent.AXIS_Y);
-                if(Math.abs(rx)<deadzone)rx=0;
-                if(Math.abs(ry)<deadzone)ry=0;
+                float ry=e.getAxisValue(MotionEvent.AXIS_RZ);
                 if(Math.abs(lx)<deadzone)lx=0;
                 if(Math.abs(ly)<deadzone)ly=0;
-                float mx=Math.abs(rx)>=Math.abs(lx)?rx:lx;
-                float my=Math.abs(ry)>=Math.abs(ly)?ry:ly;
-                if(mx!=0 || my!=0){
-                    float speed=16f*touchSensitivity;
-                    float nx=pendingNx>=0?Math.max(0f,Math.min(1f,pendingNx+mx*0.012f*touchSensitivity)):0.5f;
-                    float ny=pendingNy>=0?Math.max(0f,Math.min(1f,pendingNy+my*0.012f*touchSensitivity)):0.5f;
-                    queueMove(nx,ny,mx*speed,my*speed);
+                float mx=mouseStickDelta(lx);
+                float my=mouseStickDelta(ly);
+                if((mx!=0f || my!=0f) && nowMs-lastMoveTime>=16L){
+                    float speed=18f*touchSensitivity;
+                    cursorNx=Math.max(0f,Math.min(1f,cursorNx+mx*0.015f*touchSensitivity));
+                    cursorNy=Math.max(0f,Math.min(1f,cursorNy+my*0.015f*touchSensitivity));
+                    lastMoveTime=nowMs;
+                    hasPendingMove=false;pendingDx=0;pendingDy=0;
+                    stream.input(obj("type","mouse","action","move","X",cursorNx,"Y",cursorNy,
+                        "offsetX",Math.round(mx*speed),"offsetY",Math.round(my*speed),"isVisible",true));
+                    CursorListener cb=onCursorMove;
+                    if(cb!=null)cb.onCursor(cursorNx,cursorNy);
                 }
                 float wy=e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-                long nowMs=SystemClock.uptimeMillis();
-                if(Math.abs(wy)>0.6f && nowMs-lastWheelTime>=120){
+                if((Math.abs(wy)>0.6f || Math.abs(ry)>0.35f) && nowMs-lastWheelTime>=100L){
                     lastWheelTime=nowMs;
-                    wheel(wy>0?1:-1);
+                    sendCursorPos();
+                    wheel((wy>0.6f || ry>0.35f)?1:-1);
+                }
+                boolean r2Now=Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),e.getAxisValue(MotionEvent.AXIS_GAS))>=0.5f;
+                boolean l2Now=Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER),e.getAxisValue(MotionEvent.AXIS_BRAKE))>=0.5f;
+                if(r2Now!=r2ClickDown){
+                    r2ClickDown=r2Now;
+                    sendCursorPos();
+                    mouseButton(0,r2Now);
+                }
+                if(l2Now!=l2ClickDown){
+                    l2ClickDown=l2Now;
+                    sendCursorPos();
+                    mouseButton(2,l2Now);
                 }
                 return true;
             }

@@ -29,6 +29,7 @@ extern "C" {
     fn media_hid_pop(kind: *mut i32, a: *mut i32, b: *mut i32, c: *mut i32) -> i32;
     fn media_set_stats(fps: i32, kbps: i32, loss_pct: i32);
     fn media_set_input_opts(deadzone: i32, rumble_on: i32);
+    fn media_set_cursor(nx_milli: i32, ny_milli: i32);
     fn media_rumble(large_motor: i32, small_motor: i32);
     pub fn media_toast(s: *const u8, len: i32, duration_ms: i32);
     fn tls_last_error() -> i32;
@@ -69,7 +70,11 @@ extern "C" {
     fn media_audio(p: *const u8, n: i32);
     pub fn media_show(show_hud: i32) -> i32;
     pub fn media_input(mode: i32, key: i32, shift: i32);
-    fn media_controls(out: *mut u8);
+    fn media_controls(out: *mut u8, pop_key: i32);
+    fn media_paste(s: *const u8, len: i32);
+    fn media_pop_paste(out: *mut u8, cap: i32) -> i32;
+    fn media_blit_last_frame() -> i32;
+    fn media_redraw_stream(show_hud: i32);
 }
 
 const CANCEL: &str = "Yayından ayrıldın. Oyun sunucuda açıksa devam edebilirsin.";
@@ -284,14 +289,34 @@ struct Controls {
     visible: bool,
     w: f32,
     h: f32,
+    last_move: u32,
     last_wheel: u32,
+    pending_key: Option<(u8, bool, u32)>,
+    last_key_up: u32,
 }
 
 impl Controls {
     fn new(w: u32, h: u32) -> Self {
-        Self { pad: None, last: [0; 13], reset: false, x: 0.5, y: 0.5, visible: true, w: w as f32, h: h as f32, last_wheel: 0 }
+        Self {
+            pad: None, last: [0; 13], reset: false, x: 0.5, y: 0.5, visible: true,
+            w: w as f32, h: h as f32, last_move: 0, last_wheel: 0,
+            pending_key: None, last_key_up: 0,
+        }
+    }
+    fn ready_for_key(&self) -> bool {
+        self.pending_key.is_none() && elapsed(self.last_key_up) >= 20
     }
     fn update(&mut self, p: [u8; 13], ws: &WsClient, cmd: &mut u32) -> PResult<()> {
+        if let Some((vk, sh, t0)) = self.pending_key {
+            if elapsed(t0) >= 40 {
+                send_cmd(ws, json!({"type":"keyboard","action":"button","code":vk,"isPressed":false}), cmd)?;
+                if sh {
+                    send_cmd(ws, json!({"type":"keyboard","action":"button","code":160,"isPressed":false}), cmd)?;
+                }
+                self.pending_key = None;
+                self.last_key_up = now();
+            }
+        }
         if let Some(id) = self.pad {
             let now_b = u16::from_le_bytes([p[1], p[2]]);
             let prev_b = u16::from_le_bytes([self.last[1], self.last[2]]);
@@ -324,30 +349,66 @@ impl Controls {
             }
             self.reset = false;
         }
+        if p[0] == 2 && self.last[0] != 2 {
+            unsafe { media_set_cursor((self.x * 1000.0) as i32, (self.y * 1000.0) as i32); }
+            send_cmd(
+                ws,
+                json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":0,"offsetY":0,"isVisible":true}),
+                cmd,
+            )?;
+            self.last_move = now();
+        } else if p[0] != 2 && self.last[0] == 2 {
+            for i in 0..2 {
+                if self.last[10] & (1 << i) != 0 {
+                    send_cmd(
+                        ws,
+                        json!({"type":"mouse","action":"button","btn":i * 2,"isPressed":false}),
+                        cmd,
+                    )?;
+                }
+            }
+            self.reset = true;
+        }
         if p[0] == 2 {
-            let ldx = (p[4] as i32 - 128) / 8;
-            let ldy = (p[5] as i32 - 128) / 8;
-            let rdx = (p[7] as i32 - 128) / 8;
-            let rdy = (p[8] as i32 - 128) / 8;
-            let dx = if rdx.abs() >= ldx.abs() { rdx } else { ldx };
-            let dy = if rdy.abs() >= ldy.abs() { rdy } else { ldy };
-            if dx != 0 || dy != 0 {
-                self.x = (self.x + dx as f32 / self.w.max(1.0)).clamp(0.0, 1.0);
-                self.y = (self.y + dy as f32 / self.h.max(1.0)).clamp(0.0, 1.0);
+            if elapsed(self.last_move) >= 16 {
+                let dx = mouse_stick_delta(p[4]);
+                let dy = mouse_stick_delta(p[5]);
+                if dx != 0 || dy != 0 {
+                    self.x = (self.x + dx as f32 / self.w.max(1.0)).clamp(0.0, 1.0);
+                    self.y = (self.y + dy as f32 / self.h.max(1.0)).clamp(0.0, 1.0);
+                    unsafe { media_set_cursor((self.x * 1000.0) as i32, (self.y * 1000.0) as i32); }
+                    send_cmd(
+                        ws,
+                        json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":dx,"offsetY":dy,"isVisible":true}),
+                        cmd,
+                    )?;
+                    self.last_move = now();
+                }
+            }
+            let dpad_up = (p[10] & 4) != 0;
+            let dpad_dn = (p[10] & 8) != 0;
+            let rs_up = p[8] < 84;
+            let rs_dn = p[8] > 172;
+            if (dpad_up || dpad_dn || rs_up || rs_dn) && elapsed(self.last_wheel) >= 100 {
                 send_cmd(
                     ws,
-                    json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":dx,"offsetY":dy,"isVisible":self.visible}),
+                    json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":0,"offsetY":0,"isVisible":true}),
                     cmd,
                 )?;
-            }
-            if (p[10] & (4 | 8)) != 0 && elapsed(self.last_wheel) >= 120 {
-                let delta_y = if p[10] & 4 != 0 { 120 } else { -120 };
+                let delta_y = mouse_wheel_delta(dpad_up || rs_up);
                 send_cmd(ws, json!({"type":"mouse","action":"wheel","deltaY":delta_y}), cmd)?;
                 self.last_wheel = now();
             }
         }
         for i in 0..2 {
             if (self.last[10] ^ p[10]) & (1 << i) != 0 {
+                if p[0] == 2 {
+                    send_cmd(
+                        ws,
+                        json!({"type":"mouse","action":"move","X":self.x,"Y":self.y,"offsetX":0,"offsetY":0,"isVisible":true}),
+                        cmd,
+                    )?;
+                }
                 send_cmd(
                     ws,
                     json!({"type":"mouse","action":"button","btn":i * 2,"isPressed":p[10] & (1 << i) != 0}),
@@ -355,15 +416,12 @@ impl Controls {
                 )?;
             }
         }
-        if p[11] != 0 {
+        if p[11] != 0 && self.pending_key.is_none() {
             if p[12] != 0 {
                 send_cmd(ws, json!({"type":"keyboard","action":"button","code":160,"isPressed":true}), cmd)?;
             }
             send_cmd(ws, json!({"type":"keyboard","action":"button","code":p[11],"isPressed":true}), cmd)?;
-            send_cmd(ws, json!({"type":"keyboard","action":"button","code":p[11],"isPressed":false}), cmd)?;
-            if p[12] != 0 {
-                send_cmd(ws, json!({"type":"keyboard","action":"button","code":160,"isPressed":false}), cmd)?;
-            }
+            self.pending_key = Some((p[11], p[12] != 0, now()));
         }
         self.last = p;
         Ok(())
@@ -923,8 +981,18 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
             }
             // Send PS4 DualShock 4 controls
             let mut btn = [0u8; 13];
-            unsafe { media_controls(btn.as_mut_ptr()); }
+            unsafe { media_controls(btn.as_mut_ptr(), controls.ready_for_key() as i32); }
             let _ = controls.update(btn, &conn.ws, &mut cmd);
+
+            // Drain virtual keyboard clipboard paste text
+            let mut pbuf = [0u8; 512];
+            let plen = unsafe { media_pop_paste(pbuf.as_mut_ptr(), pbuf.len() as i32) };
+            if plen > 0 {
+                if let Ok(text) = core::str::from_utf8(&pbuf[..plen as usize]) {
+                    let msg = json!({"type":"clipboard","action":"paste","value":text}).to_string();
+                    let _ = conn.ws.send_text(&msg);
+                }
+            }
 
             // Drain physical USB Keyboard & Mouse events
             for _ in 0..32 {
@@ -943,6 +1011,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                     2 => {
                         controls.x = (controls.x + ha as f32 / controls.w.max(1.0)).clamp(0.0, 1.0);
                         controls.y = (controls.y + hb as f32 / controls.h.max(1.0)).clamp(0.0, 1.0);
+                        unsafe { media_set_cursor((controls.x * 1000.0) as i32, (controls.y * 1000.0) as i32); }
                         let _ = send_cmd(
                             &conn.ws,
                             json!({"type":"mouse","action":"move","X":controls.x,"Y":controls.y,"offsetX":ha,"offsetY":hb,"isVisible":controls.visible}),
@@ -959,7 +1028,7 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
                     4 => {
                         let _ = send_cmd(
                             &conn.ws,
-                            json!({"type":"mouse","action":"wheel","deltaY":ha * -120}),
+                            json!({"type":"mouse","action":"wheel","deltaY":-ha.signum()}),
                             &mut cmd,
                         );
                     }
@@ -1240,7 +1309,21 @@ pub fn stop_rumble() {
     unsafe { media_rumble(0, 0); }
 }
 pub fn toast(msg: &str) {
-    unsafe { media_toast(msg.as_ptr(), msg.len() as i32, 2200); }
+    toast_ms(msg, 2200);
+}
+pub fn toast_ms(msg: &str, duration_ms: i32) {
+    unsafe { media_toast(msg.as_ptr(), msg.len() as i32, duration_ms); }
+}
+pub fn paste_text(s: &str) {
+    if !s.is_empty() {
+        unsafe { media_paste(s.as_ptr(), s.len() as i32); }
+    }
+}
+pub fn blit_last_frame() -> bool {
+    unsafe { media_blit_last_frame() != 0 }
+}
+pub fn redraw_stream(hud: i32) {
+    unsafe { media_redraw_stream(hud); }
 }
 pub fn start_end(s: &Session, active: Active) -> Result<(), i32> {
     let p = Box::into_raw(Box::new(Job { s: s.clone(), kind: JobKind::End(active), result: String::new(), ended_ok: false }));

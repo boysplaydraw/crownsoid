@@ -26,6 +26,9 @@ extern "C" {
     fn event() -> i32;
     fn present();
     fn pad_menu_combo() -> i32;
+    fn cover_version() -> i32;
+    fn cover_set_paused(paused: i32);
+    fn cover_draw(url: *const i8, x: i32, y: i32, w: i32, h: i32, radius: i32) -> i32;
 }
 
 fn now() -> u32 { unsafe { ticks() } }
@@ -67,26 +70,18 @@ fn restore() -> Result<Option<Session>, i32> {
     Err(unsafe { storage_status() })
 }
 
-// Turkish virtual keyboard matching keyboard.png: 3x14 char grid + 4 wide action keys.
+// Turkish virtual keyboard matching keyboard.png: 3x14 char grid + action keys.
 const KBD_CHAR_ROWS: [[char; 14]; 3] = [
     ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'],
     ['O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', '0', '1'],
     ['2', '3', '4', '5', '6', '7', '8', '9', 'Ç', 'Ğ', 'İ', 'Ö', 'Ş', 'Ü'],
 ];
+const KBD_SYM_ROWS: [[char; 14]; 3] = [
+    ['!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '-', '_', '=', '+'],
+    ['[', ']', '{', '}', ';', ':', '\'', '"', ',', '.', '<', '>', '/', '?'],
+    ['\\', '|', '`', '~', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+];
 const MENU_ITEMS: usize = 7;
-
-fn char_to_vk(ch: char) -> u8 {
-    match ch {
-        'A'..='Z' | '0'..='9' => ch as u8,
-        'Ç' => b'C',
-        'Ğ' => b'G',
-        'İ' => b'I',
-        'Ö' => b'O',
-        'Ş' => b'S',
-        'Ü' => b'U',
-        _ => 0,
-    }
-}
 
 fn tr_lower(ch: char) -> char {
     match ch {
@@ -158,6 +153,10 @@ struct State {
     stream_confirm_end: bool,
     stream_kbd: bool,
     stream_shift: bool,
+    stream_kbd_sym: bool,
+    stream_kbd_text: String,
+    stream_game_title: String,
+    cover_gen: i32,
     combo_held: i32,
     update_status: String,
     update_info: Option<UpdateInfo>,
@@ -222,6 +221,10 @@ impl Default for State {
             stream_confirm_end: false,
             stream_kbd: false,
             stream_shift: false,
+            stream_kbd_sym: false,
+            stream_kbd_text: String::new(),
+            stream_game_title: String::new(),
+            cover_gen: 0,
             combo_held: 0,
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
@@ -470,13 +473,18 @@ impl State {
         self.stream_menu_idx = 0;
         self.stream_confirm_end = false;
         self.stream_kbd = false;
+        self.stream_kbd_sym = false;
+        self.stream_kbd_text.clear();
+        self.stream_game_title = g.title.clone();
         self.combo_held = 0;
+        unsafe { cover_set_paused(1); }
         match play::start(&self.session, g) {
             Ok(()) => {
                 self.playing = true;
                 self.note("[1/5] Boosteroid oturumu hazırlanıyor…");
             }
             Err(rc) => {
+                unsafe { cover_set_paused(0); }
                 self.note(&format!("Yayın başlatılamadı (kod {rc})."));
             }
         }
@@ -487,12 +495,16 @@ impl State {
         self.has_frame = false;
         self.stream_menu = false;
         self.stream_kbd = false;
+        self.stream_kbd_sym = false;
+        self.stream_kbd_text.clear();
+        unsafe { cover_set_paused(1); }
         match play::start_end(&self.session, a) {
             Ok(()) => {
                 self.playing = true;
                 self.note("Oturum sonlandırılıyor…");
             }
             Err(rc) => {
+                unsafe { cover_set_paused(0); }
                 self.note(&format!("Oturum sonlandırma başlatılamadı (kod {rc})."));
             }
         }
@@ -507,10 +519,13 @@ impl State {
             }
         }
         if let Some(job) = play::poll() {
+            unsafe { cover_set_paused(0); }
             self.playing = false;
             self.has_frame = false;
             self.stream_menu = false;
             self.stream_kbd = false;
+            self.stream_kbd_sym = false;
+            self.stream_kbd_text.clear();
             self.stream_confirm_end = false;
             self.session = job.s;
             self.active = self.session.last.clone();
@@ -534,26 +549,46 @@ impl State {
                     self.stream_kbd = false;
                     self.stream_confirm_end = false;
                     self.stream_menu_idx = 0;
-                    self.redraw = true;
-                }
-                2 => {
-                    self.stream_mode = if self.stream_mode == 1 { 2 } else { 1 };
-                    play::toast(if self.stream_mode == 2 {
-                        "Fare modu (Analog + Çarpı/Daire)"
+                    if !self.stream_menu && self.has_frame {
+                        play::redraw_stream(self.session.hud as i32);
                     } else {
-                        "Gamepad modu"
-                    });
+                        self.redraw = true;
+                    }
                 }
-                3 => {
+                2 if self.has_frame => {
+                    self.stream_mode = if self.stream_mode == 1 { 2 } else { 1 };
+                    play::toast_ms(if self.stream_mode == 2 {
+                        "Fare modu • X/R2: Sol • O/L2: Sağ • D-pad/Sağ: Scroll"
+                    } else {
+                        "Gamepad modu (L3+R3: Fare)"
+                    }, 3200);
+                    if self.stream_menu { self.redraw = true; }
+                }
+                3 if self.has_frame => {
                     self.stream_menu = false;
                     self.stream_kbd = !self.stream_kbd;
-                    self.kbd_x = 0;
-                    self.kbd_y = 0;
-                    self.redraw = true;
+                    if self.stream_kbd {
+                        self.stream_kbd_sym = false;
+                        self.kbd_x = 0;
+                        self.kbd_y = 0;
+                        self.redraw = true;
+                    } else {
+                        play::redraw_stream(self.session.hud as i32);
+                    }
                 }
-                4 => {
+                4 if self.has_frame => {
                     unsafe { play::media_input(0, 27, 0); }
                     play::toast("Oyuna Esc gönderildi");
+                }
+                5 if self.has_frame => {
+                    self.session.hud = (self.session.hud + 1) % 3;
+                    self.saved = save(Some(&self.session));
+                    play::toast(&format!("Performans paneli: {}", hud_name(self.session.hud)));
+                    if !self.stream_menu && !self.stream_kbd {
+                        play::redraw_stream(self.session.hud as i32);
+                    } else {
+                        self.redraw = true;
+                    }
                 }
                 _ => {}
             }
@@ -567,6 +602,7 @@ impl State {
             if !self.has_frame && unsafe { play::media_show(self.session.hud as i32) } != 0 {
                 self.has_frame = true;
                 self.redraw = true;
+                play::toast_ms("OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye", 5000);
             }
         }
     }
@@ -574,6 +610,11 @@ impl State {
         if self.playing {
             self.update_stream();
             return;
+        }
+        let cg = unsafe { cover_version() };
+        if cg != self.cover_gen {
+            self.cover_gen = cg;
+            self.redraw = true;
         }
         if self.qr.is_some() && elapsed(self.start) >= LIFE {
             self.invalidate();
@@ -629,7 +670,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.15)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.17)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -760,15 +801,18 @@ impl State {
             Request::Active | Request::Live | Request::UpdateCheck | Request::Gateways | Request::PingTest => {}
         }
     }
-    fn kbd_row_len(&self) -> usize { if self.kbd_y < 3 { 14 } else { 4 } }
+    fn kbd_row_len(&self) -> usize {
+        if self.kbd_y < 3 { 14 } else if self.stream_kbd { 5 } else { 4 }
+    }
     fn kbd_key(&mut self, k: i32) -> bool {
+        let act_count = if self.stream_kbd { 5 } else { 4 };
         match k {
             13 => {
                 if self.kbd_y > 0 {
                     let prev_y = self.kbd_y;
                     self.kbd_y -= 1;
                     if prev_y == 3 {
-                        self.kbd_x = (self.kbd_x * 4).min(13);
+                        self.kbd_x = ((self.kbd_x * 14) / act_count).min(13);
                     }
                 }
                 true
@@ -777,7 +821,7 @@ impl State {
                 if self.kbd_y < 3 {
                     self.kbd_y += 1;
                     if self.kbd_y == 3 {
-                        self.kbd_x = (self.kbd_x / 4).min(3);
+                        self.kbd_x = ((self.kbd_x * act_count) / 14).min(act_count - 1);
                     }
                 }
                 true
@@ -790,64 +834,84 @@ impl State {
             }
             0 => {
                 if self.kbd_y < 3 {
-                    let ch = KBD_CHAR_ROWS[self.kbd_y][self.kbd_x.min(13)];
                     if self.stream_kbd {
-                        let vk = char_to_vk(ch);
-                        if vk != 0 {
-                            let sh = if self.stream_shift && (65..=90).contains(&vk) { 1 } else { 0 };
-                            unsafe { play::media_input(0, vk as i32, sh); }
-                            if sh != 0 { self.stream_shift = false; }
+                        let ch = if self.stream_kbd_sym {
+                            KBD_SYM_ROWS[self.kbd_y][self.kbd_x.min(13)]
+                        } else {
+                            KBD_CHAR_ROWS[self.kbd_y][self.kbd_x.min(13)]
+                        };
+                        let shown = if !self.stream_kbd_sym && !self.stream_shift {
+                            tr_lower(ch)
+                        } else {
+                            ch
+                        };
+                        if self.stream_kbd_text.chars().count() < 64 {
+                            self.stream_kbd_text.push(shown);
+                        }
+                        if let Some((vk, sh)) = char_to_vk_shift(ch, self.stream_shift) {
+                            unsafe { play::media_input(0, vk as i32, sh as i32); }
+                        }
+                        if !self.stream_kbd_sym && self.stream_shift {
+                            self.stream_shift = false;
                         }
                     } else if self.search.chars().count() < 40 {
+                        let ch = KBD_CHAR_ROWS[self.kbd_y][self.kbd_x.min(13)];
                         let out = if self.stream_shift { ch } else { tr_lower(ch) };
                         self.search.push(out);
                         self.index = 0;
                     }
-                } else {
+                } else if self.stream_kbd {
                     match self.kbd_x {
-                        0 => {
-                            if self.stream_kbd {
-                                self.stream_shift = !self.stream_shift;
-                            } else {
-                                self.search.clear();
-                                self.index = 0;
-                            }
-                        }
-                        1 => {
-                            if self.stream_kbd {
-                                unsafe { play::media_input(0, 32, 0); }
-                            } else if self.search.chars().count() < 40 {
-                                self.search.push(' ');
-                                self.index = 0;
-                            }
-                        }
+                        0 => { self.stream_shift = !self.stream_shift; }
+                        1 => { self.stream_kbd_sym = !self.stream_kbd_sym; }
                         2 => {
-                            if self.stream_kbd {
-                                unsafe { play::media_input(0, 8, 0); }
-                            } else {
-                                self.search.pop();
-                                self.index = 0;
+                            if self.stream_kbd_text.chars().count() < 64 {
+                                self.stream_kbd_text.push(' ');
                             }
+                            unsafe { play::media_input(0, 32, 0); }
                         }
                         3 => {
-                            if self.stream_kbd {
-                                unsafe { play::media_input(0, 13, 0); }
-                                self.stream_kbd = false;
-                            } else {
-                                self.search_open = false;
-                                self.index = 0;
-                            }
+                            self.stream_kbd_text.pop();
+                            unsafe { play::media_input(0, 8, 0); }
                         }
+                        4 => {
+                            unsafe { play::media_input(0, 13, 0); }
+                            self.stream_kbd_text.clear();
+                            self.stream_kbd = false;
+                            play::redraw_stream(self.session.hud as i32);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match self.kbd_x {
+                        0 => { self.search.clear(); self.index = 0; }
+                        1 if self.search.chars().count() < 40 => { self.search.push(' '); self.index = 0; }
+                        2 => { self.search.pop(); self.index = 0; }
+                        3 => { self.search_open = false; self.index = 0; }
                         _ => {}
                     }
                 }
                 true
             }
+            2 if self.stream_kbd => {
+                self.stream_kbd_text.pop();
+                unsafe { play::media_input(0, 8, 0); }
+                true
+            }
+            3 if self.stream_kbd => {
+                if !self.stream_kbd_text.is_empty() {
+                    play::paste_text(&self.stream_kbd_text);
+                    play::toast("Metin panodan yapıştırıldı");
+                }
+                true
+            }
+            4 if self.stream_kbd => { self.stream_shift = !self.stream_shift; true }
+            5 if self.stream_kbd => { self.stream_kbd_sym = !self.stream_kbd_sym; true }
             2 if self.search_open => { self.search.pop(); self.index = 0; true }
             1 => {
                 if self.stream_kbd {
                     self.stream_kbd = false;
-                    self.stream_menu = true;
+                    play::redraw_stream(self.session.hud as i32);
                 } else {
                     self.search_open = false;
                 }
@@ -863,10 +927,18 @@ impl State {
             self.stream_kbd = false;
             self.stream_confirm_end = false;
             self.stream_menu_idx = 0;
-            self.redraw = true;
+            if !self.stream_menu && self.has_frame {
+                play::redraw_stream(self.session.hud as i32);
+            } else {
+                self.redraw = true;
+            }
             return true;
         }
-        if self.stream_kbd { self.redraw = true; return self.kbd_key(k); }
+        if self.stream_kbd {
+            let r = self.kbd_key(k);
+            if self.stream_kbd { self.redraw = true; }
+            return r;
+        }
         if self.stream_menu {
             self.redraw = true;
             if self.stream_confirm_end {
@@ -882,16 +954,36 @@ impl State {
             match k {
                 13 => { self.stream_menu_idx = self.stream_menu_idx.saturating_sub(1); }
                 14 => { if self.stream_menu_idx + 1 < MENU_ITEMS { self.stream_menu_idx += 1; } }
-                1 => { self.stream_menu = false; }
+                1 => {
+                    self.stream_menu = false;
+                    self.redraw = false;
+                    play::redraw_stream(self.session.hud as i32);
+                }
                 0 => match self.stream_menu_idx {
-                    0 => { self.stream_menu = false; }
+                    0 => {
+                        self.stream_menu = false;
+                        self.redraw = false;
+                        play::redraw_stream(self.session.hud as i32);
+                    }
                     1 => { self.stream_mode = if self.stream_mode == 1 { 2 } else { 1 }; }
-                    2 => { self.stream_menu = false; self.stream_kbd = true; self.kbd_x = 0; self.kbd_y = 0; }
+                    2 => {
+                        self.stream_menu = false;
+                        self.stream_kbd = true;
+                        self.stream_kbd_sym = false;
+                        self.kbd_x = 0;
+                        self.kbd_y = 0;
+                    }
                     3 => {
                         self.session.hud = (self.session.hud + 1) % 3;
                         self.saved = save(Some(&self.session));
                     }
-                    4 => { unsafe { play::media_input(0, 27, 0); } self.stream_menu = false; }
+                    4 => {
+                        unsafe { play::media_input(0, 27, 0); }
+                        self.stream_menu = false;
+                        self.redraw = false;
+                        play::redraw_stream(self.session.hud as i32);
+                        play::toast("Oyuna Esc gönderildi");
+                    }
                     5 => { self.stream_menu = false; unsafe { play::play_stop(0); } }
                     6 => { self.stream_confirm_end = true; }
                     _ => {}
@@ -1105,7 +1197,7 @@ impl State {
                             self.session.res = 0;
                             self.session.fps = 0;
                             self.session.mbps = 15;
-                            self.session.hwdec = 0;
+                            self.session.hwdec = 1;
                             self.session.hud = 0;
                             self.session.kb_lang = 0;
                             self.session.deadzone = 1;
@@ -1138,7 +1230,7 @@ impl State {
             11 if self.tab < 3 => { self.open_picker(1); }
             18 if self.tab < 3 => {
                 if let Some(a) = self.active.clone() {
-                    self.launch_game(Game { id: a.app, title: a.name, store: String::new(), description: String::new() });
+                    self.launch_game(Game { id: a.app, title: a.name, store: String::new(), description: String::new(), cover: String::new() });
                 }
             }
             19 if self.tab < 3 => {
@@ -1374,20 +1466,31 @@ impl State {
     }
 
     fn draw_kbd(&self, title: &str, preview: &str) {
-        rbox(396, 360, 1464, 586, 20, 0x0d1520, 248);
-        rborder(396, 360, 1464, 586, 20, BORDER, 255);
+        rbox(228, 344, 1464, 622, 20, 0x0d1520, 248);
+        rborder(228, 344, 1464, 622, 20, BORDER, 255);
 
-        text(438, 392, 36, true, 500, FG, title);
+        text(270, 376, 36, true, 500, FG, title);
+        if self.stream_kbd {
+            let mode_badge = if self.stream_kbd_sym {
+                "Semboller (#@!)"
+            } else if self.stream_shift {
+                "Büyük harf (Shift)"
+            } else {
+                "Küçük harf"
+            };
+            text_right(1650, 384, 21, true, MINT, mode_badge);
+        }
         // Input preview pill
-        rbox(438, 452, 1380, 62, 12, CARD, 255);
-        rborder(438, 452, 1380, 62, 12, MINT, 180);
-        text(462, 468, 28, false, 1320, if preview.is_empty() { MUTED } else { MINT }, if preview.is_empty() { "Yazmak için harf seç…" } else { preview });
+        rbox(270, 434, 1380, 62, 12, CARD, 255);
+        rborder(270, 434, 1380, 62, 12, MINT, 180);
+        text(294, 450, 28, false, 1320, if preview.is_empty() { MUTED } else { MINT }, if preview.is_empty() { "Yazmak için harf seç…" } else { preview });
 
         let kw = 89;
         let gap = 10;
-        let start_x = 438;
-        let start_y = 540;
-        for (ry, row) in KBD_CHAR_ROWS.iter().enumerate() {
+        let start_x = 270;
+        let start_y = 522;
+        let rows = if self.stream_kbd && self.stream_kbd_sym { &KBD_SYM_ROWS } else { &KBD_CHAR_ROWS };
+        for (ry, row) in rows.iter().enumerate() {
             for (rx, ch) in row.iter().enumerate() {
                 let x = start_x + rx as i32 * (kw + gap);
                 let y = start_y + ry as i32 * 82;
@@ -1395,40 +1498,62 @@ impl State {
                 let fill = if sel { MINT } else { CARD_HI };
                 rbox(x, y, kw, 68, 12, fill, 255);
                 if !sel { rborder(x, y, kw, 68, 12, BORDER, 220); }
+                let disp = if self.stream_kbd && !self.stream_kbd_sym && !self.stream_shift {
+                    tr_lower(*ch)
+                } else {
+                    *ch
+                };
                 let mut tmp = [0u8; 4];
-                let s = ch.encode_utf8(&mut tmp);
+                let s = disp.encode_utf8(&mut tmp);
                 text_center(x + kw / 2, y + 19, 28, sel, if sel { DARK_INK } else { FG }, s);
             }
         }
 
-        // Row 3: 4 wide action keys
-        let first_lbl = if self.stream_kbd {
-            if self.stream_shift { "Shift: AÇIK" } else { "Shift" }
-        } else {
-            "Temizle"
-        };
-        let labels = [first_lbl, "Boşluk", "Geri sil", "Tamam"];
-        let widths = [260, 340, 260, 480];
-        let mut ax = start_x;
+        // Row 3: action keys (5 in stream_kbd, 4 in search)
         let ay = start_y + 3 * 82 + 8;
-        for i in 0..4 {
-            let sel = self.kbd_y == 3 && self.kbd_x == i;
-            let is_ok = i == 3;
-            let is_shift_on = self.stream_kbd && i == 0 && self.stream_shift;
-            let fill = if sel {
-                MINT
-            } else if is_ok {
-                0x1b6658
-            } else if is_shift_on {
-                MINT_BG
-            } else {
-                CARD_HI
-            };
-            rbox(ax, ay, widths[i], 70, 12, fill, 255);
-            if !sel { rborder(ax, ay, widths[i], 70, 12, if is_ok || is_shift_on { MINT } else { BORDER }, 200); }
-            let col = if sel { DARK_INK } else if is_ok || is_shift_on { MINT } else { FG };
-            text_center(ax + widths[i] / 2, ay + 20, 26, sel || is_ok, col, labels[i]);
-            ax += widths[i] + 13;
+        let mut ax = start_x;
+        if self.stream_kbd {
+            let labels = [
+                if self.stream_shift { "Shift: AÇIK" } else { "Shift" },
+                if self.stream_kbd_sym { "ABC" } else { "#@!" },
+                "Boşluk",
+                "Geri Sil",
+                "Enter",
+            ];
+            let widths = [230, 180, 380, 230, 308];
+            for i in 0..5 {
+                let sel = self.kbd_y == 3 && self.kbd_x == i;
+                let is_ok = i == 4;
+                let is_on = (i == 0 && self.stream_shift) || (i == 1 && self.stream_kbd_sym);
+                let fill = if sel {
+                    MINT
+                } else if is_ok {
+                    0x1b6658
+                } else if is_on {
+                    MINT_BG
+                } else {
+                    CARD_HI
+                };
+                rbox(ax, ay, widths[i], 70, 12, fill, 255);
+                if !sel { rborder(ax, ay, widths[i], 70, 12, if is_ok || is_on { MINT } else { BORDER }, 200); }
+                let col = if sel { DARK_INK } else if is_ok || is_on { MINT } else { FG };
+                text_center(ax + widths[i] / 2, ay + 20, 25, sel || is_ok, col, labels[i]);
+                ax += widths[i] + 13;
+            }
+            text_center(960, ay + 90, 19, false, MUTED, "Çarpı: Yaz  •  Kare: Sil  •  Üçgen: Yapıştır  •  L1: Shift  •  R1: #@!  •  Daire: Kapat");
+        } else {
+            let labels = ["Temizle", "Boşluk", "Geri sil", "Tamam"];
+            let widths = [260, 340, 260, 480];
+            for i in 0..4 {
+                let sel = self.kbd_y == 3 && self.kbd_x == i;
+                let is_ok = i == 3;
+                let fill = if sel { MINT } else if is_ok { 0x1b6658 } else { CARD_HI };
+                rbox(ax, ay, widths[i], 70, 12, fill, 255);
+                if !sel { rborder(ax, ay, widths[i], 70, 12, if is_ok { MINT } else { BORDER }, 200); }
+                let col = if sel { DARK_INK } else if is_ok { MINT } else { FG };
+                text_center(ax + widths[i] / 2, ay + 20, 26, sel || is_ok, col, labels[i]);
+                ax += widths[i] + 13;
+            }
         }
     }
 
@@ -1511,7 +1636,7 @@ impl State {
                 rbox(row_x, y2, row_w, row_h, 14, if s2 { CARD_HI } else { CARD }, 255);
                 rborder(row_x, y2, row_w, row_h, 14, if s2 { MINT } else { BORDER }, 255);
                 text(row_x + 30, y2 + 17, 25, true, 500, FG, "Video çözücü");
-                text(row_x + 30, y2 + 50, 18, false, 700, MUTED, "Yazılım (OpenH264) önerilir; Videodec2 deneyseldir");
+                text(row_x + 30, y2 + 50, 18, false, 700, MUTED, "Donanım (Videodec2) varsayılandır; sorun yaşarsan Yazılım seçebilirsin");
                 text_right(row_x + row_w - 58, y2 + 30, 22, true, if s2 { MINT } else { FG }, dec_name(self.session.hwdec));
                 text_right(row_x + row_w - 28, y2 + 30, 24, true, if s2 { MINT } else { MUTED }, "›");
 
@@ -1638,7 +1763,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.15)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.17)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -1671,9 +1796,9 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.15"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.17"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
-                text(row_x + 38, 356, 18, false, 1380, MUTED, "OPTIONS+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc • OPTIONS+Touchpad: Menü");
+                text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
                 let y1 = 428;
                 let s0 = !self.settings_bar && self.setting_idx == 0;
@@ -1714,7 +1839,7 @@ impl State {
             1300,
             if self.saved { DIM } else { WARN },
             if self.saved {
-                "Oturum bu PS4 kullanıcısının kayıt alanında saklanıyor."
+                "Oturum bu PS4 konsolunda güvenli şekilde saklanıyor."
             } else {
                 "Oturum kaydedilemedi. Uygulama kapanınca tekrar giriş gerekir."
             },
@@ -1860,34 +1985,57 @@ impl State {
             let active = start + offset == idx;
 
             rbox(x, y, cw, ch, 16, if active { CARD_HI } else { CARD }, 255);
+            let img_h = if rows_per_page == 3 { 118 } else { 154 };
+            let drew_cover = if !g.cover.is_empty() {
+                if let Ok(url_c) = CString::new(g.cover.as_str()) {
+                    unsafe { cover_draw(url_c.as_ptr(), x + 2, y + 2, cw - 4, img_h, 14) != 0 }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !drew_cover {
+                rbox(x + 2, y + 2, cw - 4, img_h, 14, 0x0d1724, 255);
+                let initials: String = g.title.split_whitespace()
+                    .filter_map(|w| w.chars().next())
+                    .take(2)
+                    .flat_map(char::to_uppercase)
+                    .collect();
+                let badge = if initials.is_empty() { "CS" } else { &initials };
+                text_center(x + cw / 2, y + img_h / 2 - 18, 36, true, if active { MINT } else { BORDER }, badge);
+            }
+            // Subtle dark scrim on top of cover for badge legibility
+            rbox(x + 2, y + 2, cw - 4, 46, 14, 0x060b12, 128);
             rborder(x, y, cw, ch, 16, if active { MINT } else { BORDER }, 255);
             if active {
                 rbox(x, y + 18, 5, ch - 36, 3, MINT, 255);
             }
 
-            // Store badge pill + favorite star
+            // Store badge pill + favorite star overlaid on cover
             let store = if g.store.is_empty() { "Boosteroid" } else { &g.store };
-            let bw = (text_px(17, true, store) + 26).min(240);
-            rbox(x + 26, y + 24, bw, 30, 8, if active { MINT_BG } else { SIDEBAR }, 255);
-            text(x + 39, y + 30, 17, true, bw - 20, if active { MINT } else { DIM }, store);
+            let bw = (text_px(16, true, store) + 22).min(220);
+            rbox(x + 14, y + 12, bw, 28, 8, if active { 0x102e2c } else { 0x0a111a }, 220);
+            text(x + 25, y + 17, 16, true, bw - 18, if active { MINT } else { FG }, store);
             if self.session.favorites.contains(&g.id) {
-                text_right(x + cw - 24, y + 24, 24, true, MINT, "★");
+                text_right(x + cw - 16, y + 12, 24, true, MINT, "★");
             }
 
-            // Title (up to 2 wrapped lines)
-            let lines = wrap_lines(&g.title, 26, 2);
+            // Title (single or compact 2-line below cover)
+            let ty = y + img_h + 16;
+            let max_title_lines = if rows_per_page == 3 { 1 } else { 2 };
+            let lines = wrap_lines(&g.title, 28, max_title_lines);
             for (li, line) in lines.iter().enumerate() {
-                text(x + 26, y + 78 + li as i32 * 36, 29, true, cw - 52, FG, line);
+                text(x + 20, ty + li as i32 * 30, 24, true, cw - 40, FG, line);
             }
 
             // Bottom action hint
-            box_at(x + 26, y + ch - 52, cw - 52, 1, DIVIDER);
             text(
-                x + 26,
-                y + ch - 36,
-                19,
+                x + 20,
+                y + ch - 32,
+                17,
                 active,
-                cw - 52,
+                cw - 40,
                 if active { MINT } else { MUTED },
                 if active { "Çarpı  •  Ayrıntılar ve Başlat →" } else { "Boosteroid" },
             );
@@ -1898,17 +2046,39 @@ impl State {
         rbox(MAIN_X, 74, MAIN_W, 820, 22, CARD, 255);
         rborder(MAIN_X, 74, MAIN_W, 820, 22, BORDER, 255);
 
+        let left_w = MAIN_W - 640;
+        let cover_w = 520;
+        let cover_h = 292;
+        let cover_x = MAIN_X + MAIN_W - cover_w - 56;
+        let cover_y = 128;
+
+        let drew_cover = if !g.cover.is_empty() {
+            if let Ok(url_c) = CString::new(g.cover.as_str()) {
+                unsafe { cover_draw(url_c.as_ptr(), cover_x, cover_y, cover_w, cover_h, 18) != 0 }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !drew_cover {
+            rbox(cover_x, cover_y, cover_w, cover_h, 18, 0x0d1724, 255);
+            unsafe { crown_logo(cover_x + cover_w / 2 - 28, cover_y + cover_h / 2 - 36, 56, BORDER); }
+            text_center(cover_x + cover_w / 2, cover_y + cover_h / 2 + 34, 19, false, MUTED, "Kapak yükleniyor…");
+        }
+        rborder(cover_x, cover_y, cover_w, cover_h, 18, MINT, 160);
+
         let store = if g.store.is_empty() { "BOOSTEROID" } else { &g.store };
         let bw = (text_px(19, true, store) + 32).min(300);
         rbox(MAIN_X + 56, 128, bw, 38, 10, MINT_BG, 255);
         rborder(MAIN_X + 56, 128, bw, 38, 10, MINT, 180);
         text(MAIN_X + 72, 137, 19, true, bw - 24, MINT, store);
 
-        let title_lines = wrap_lines(&g.title, 36, 2);
+        let title_lines = wrap_lines(&g.title, 26, 2);
         let mut ty = 196;
         for line in &title_lines {
-            text(MAIN_X + 56, ty, 54, true, MAIN_W - 112, FG, line);
-            ty += 66;
+            text(MAIN_X + 56, ty, 48, true, left_w, FG, line);
+            ty += 60;
         }
 
         let mut dy = ty + 24;
@@ -1917,9 +2087,9 @@ impl State {
         } else {
             &g.description
         };
-        for line in wrap_lines(desc, 78, 8) {
-            text(MAIN_X + 56, dy, 26, false, MAIN_W - 112, DIM, &line);
-            dy += 40;
+        for line in wrap_lines(desc, 54, 7) {
+            text(MAIN_X + 56, dy, 24, false, left_w, DIM, &line);
+            dy += 38;
         }
 
         let (btn_label, hint) = match &self.active {
@@ -1997,7 +2167,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.15");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.17");
     }
 
     fn draw(&self) {
@@ -2031,35 +2201,46 @@ impl State {
                 text_center(960, cy + 244, 20, false, MUTED, "PS4 üzerinden doğrudan bağlanılıyor");
 
                 key_hint(96, 988, "Daire", "İptal et");
-                key_hint(310, 988, "TOUCHPAD + OPTIONS", "Menü");
+                key_hint(310, 988, "OPTIONS (basılı)", "Oturum Menüsü");
                 unsafe { present() }
                 return;
             }
             if self.stream_kbd {
-                self.draw_kbd("Sanal Klavye", if self.stream_shift { "Shift: AÇIK" } else { "Çarpı: Gönder  •  Daire: Menü" });
+                play::blit_last_frame();
+                rbox(0, 0, 1920, 1080, 0, 0x050a12, 145);
+                self.draw_kbd("Sanal Klavye", &self.stream_kbd_text);
                 unsafe { present() }
                 return;
             }
             if self.stream_menu {
-                rbox(600, 155, 720, 740, 22, 0x0e1622, 246);
-                rborder(600, 155, 720, 740, 22, BORDER, 255);
+                play::blit_last_frame();
+                rbox(0, 0, 1920, 1080, 0, 0x050a12, 145);
+                rbox(560, 118, 800, 822, 22, 0x0e1622, 248);
+                rborder(560, 118, 800, 822, 22, BORDER, 255);
                 if self.stream_confirm_end {
                     text_center(960, 290, 40, true, FG, "Oturumu sonlandır?");
                     text_center(960, 360, 24, false, DIM, "Kaydedilmemiş ilerleme kaybolabilir.");
-                    rbox(680, 450, 560, 72, 14, DANGER_BG, 255);
-                    rborder(680, 450, 560, 72, 14, DANGER_FG, 220);
+                    rbox(660, 450, 600, 72, 14, DANGER_BG, 255);
+                    rborder(660, 450, 600, 72, 14, DANGER_FG, 220);
                     text_center(960, 473, 28, true, DANGER_FG, "Çarpı   Onayla (Kapat)");
-                    rbox(680, 544, 560, 72, 14, CARD_HI, 255);
-                    rborder(680, 544, 560, 72, 14, BORDER, 255);
+                    rbox(660, 544, 600, 72, 14, CARD_HI, 255);
+                    rborder(660, 544, 600, 72, 14, BORDER, 255);
                     text_center(960, 567, 28, false, FG, "Daire   Vazgeç");
                 } else {
-                    let mode_label = if self.stream_mode == 1 { "Kontrol: Gamepad" } else { "Kontrol: Fare" };
+                    let mode_label = if self.stream_mode == 1 { "Kontrol: Gamepad" } else { "Kontrol: Fare Modu" };
                     let hud_label = format!("Performans göstergesi: {}", hud_name(self.session.hud));
-                    let items = ["Devam et", mode_label, "Sanal klavye", &hud_label, "Oyuna Esc gönder", "Yayından ayrıl", "Oturumu sonlandır"];
-                    text(648, 198, 36, true, 500, FG, "Oyun Menüsü");
-                    dot(890, 218, 5, MINT);
+                    let items = ["Oyuna dön", mode_label, "Sanal klavye", &hud_label, "Oyuna Esc gönder", "Yayından ayrıl", "Oturumu sonlandır"];
+                    text(608, 152, 36, true, 420, FG, "Oturum Menüsü");
+                    let badge = if self.stream_mode == 2 { "FARE MODU" } else { "GAMEPAD" };
+                    rbox(1148, 156, 164, 34, 10, MINT_BG, 255);
+                    rborder(1148, 156, 164, 34, 10, MINT, 200);
+                    text_center(1230, 162, 17, true, MINT, badge);
+                    if !self.stream_game_title.is_empty() {
+                        text(608, 200, 21, false, 700, DIM, &self.stream_game_title);
+                    }
+                    box_at(608, 238, 704, 1, DIVIDER);
                     for (i, label) in items.iter().enumerate() {
-                        let y = 274 + i as i32 * 76;
+                        let y = 262 + i as i32 * 76;
                         let sel = i == self.stream_menu_idx;
                         let is_end = i == 6;
                         let fill = if sel {
@@ -2067,8 +2248,8 @@ impl State {
                         } else {
                             CARD_HI
                         };
-                        rbox(648, y, 624, 62, 12, fill, 255);
-                        if !sel { rborder(648, y, 624, 62, 12, if is_end { DANGER_FG } else { BORDER }, 160); }
+                        rbox(608, y, 704, 62, 12, fill, 255);
+                        if !sel { rborder(608, y, 704, 62, 12, if is_end { DANGER_FG } else { BORDER }, 160); }
                         let col = if sel {
                             if is_end { DANGER_FG } else { DARK_INK }
                         } else if is_end {
@@ -2076,9 +2257,10 @@ impl State {
                         } else {
                             FG
                         };
-                        text(678, y + 17, 25, sel, 564, col, label);
+                        text(638, y + 17, 25, sel, 644, col, label);
                     }
-                    text_center(960, 826, 21, false, MUTED, "Çarpı: Seç   •   Daire: Oyuna dön");
+                    text_center(960, 818, 20, false, DIM, "Çarpı: Seç   •   Daire: Oyuna dön");
+                    text_center(960, 862, 16, false, MUTED, "OPTIONS basılı: Menü  •  OPTIONS+L1: Panel  •  L3+R3: Fare  •  OPTIONS+Üçgen: Klavye");
                 }
                 unsafe { present() }
             }

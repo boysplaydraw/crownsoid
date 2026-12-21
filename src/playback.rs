@@ -142,6 +142,7 @@ pub struct Player {
     deadzone: f32,
     pad_mouse: bool,
     pad_mouse_chord: bool,
+    pad_hud_chord: bool,
     pad_mouse_btns: [bool; 2],
     mx: f32,
     my: f32,
@@ -227,6 +228,7 @@ impl Player {
             deadzone: deadzone.clamp(0.03, 0.30),
             pad_mouse: false,
             pad_mouse_chord: false,
+            pad_hud_chord: false,
             pad_mouse_btns: [false; 2],
             mx: 0.5,
             my: 0.5,
@@ -236,6 +238,19 @@ impl Player {
     }
     fn show_toast(&mut self, msg: &str) {
         self.toast = Some((msg.to_owned(), std::time::Instant::now()));
+    }
+    fn cycle_hud(&mut self) {
+        if !self.overlay {
+            self.overlay = true;
+            self.hud_single_line = false;
+            self.show_toast("Performans paneli: Ayrıntılı");
+        } else if !self.hud_single_line {
+            self.hud_single_line = true;
+            self.show_toast("Performans paneli: Tek satır");
+        } else {
+            self.overlay = false;
+            self.show_toast("Performans paneli: Kapalı");
+        }
     }
     unsafe fn take_stream_screenshot(&mut self) {
         let base = std::env::var_os("USERPROFILE")
@@ -491,6 +506,13 @@ impl Player {
         } else {
             "Gamepad fare modu: Kapalı"
         };
+        let hud_item = if !self.overlay {
+            "Performans paneli: Kapalı"
+        } else if self.hud_single_line {
+            "Performans paneli: Tek satır"
+        } else {
+            "Performans paneli: Ayrıntılı"
+        };
         let (title, description, items): (&str, &str, Vec<&str>) = if self.confirm {
             (
                 "Oturumu sonlandır?",
@@ -504,13 +526,14 @@ impl Player {
                 vec![
                     "Oyuna dön",
                     mode_item,
+                    hud_item,
                     "Ekran görüntüsü al (F12)",
                     "Yayından ayrıl",
                     "Oturumu sonlandır",
                 ],
             )
         };
-        let box_h = if self.confirm { 310. } else { 446. };
+        let box_h = if self.confirm { 310. } else { 504. };
         let (x, y) = (w / 2. - 265., h / 2. - box_h / 2.);
         DrawRectangle(0, 0, w as i32, h as i32, 0xaa04070d);
         ui::bordered(Rect(x, y, 530., box_h), 14., CARD, 0x223044, 1.5);
@@ -574,10 +597,10 @@ impl Player {
         }
         label(
             font,
-            "Esc / B   Geri       Enter / A   Seç       Start+R3   Fare",
+            "Esc/B Geri  •  Enter/A Seç  •  F3/Start+L1 Panel  •  L3+R3 Fare",
             x + 28.,
             y + box_h - 36.,
-            14.5,
+            13.5,
             DIM,
         );
         if select {
@@ -599,10 +622,13 @@ impl Player {
                         self.menu = false;
                     }
                     2 => {
+                        self.cycle_hud();
+                    }
+                    3 => {
                         self.menu = false;
                         self.take_stream_screenshot();
                     }
-                    3 => {
+                    4 => {
                         self.stop.store(true, Ordering::Release);
                     }
                     _ => {
@@ -651,10 +677,22 @@ impl Player {
             self.stop.store(true, Ordering::Release);
         }
         if IsKeyPressed(292) {
-            self.overlay = !self.overlay
+            self.cycle_hud();
         }
+        let hud_chord = (0..4).any(|i| {
+            IsGamepadAvailable(i)
+                && IsGamepadButtonDown(i, 15)
+                && IsGamepadButtonDown(i, 9)
+                && !IsGamepadButtonDown(i, 11)
+        });
+        if display && hud_chord && !self.pad_hud_chord {
+            self.cycle_hud();
+        }
+        self.pad_hud_chord = hud_chord;
         let pm_chord = (0..4).any(|i| {
-            IsGamepadAvailable(i) && IsGamepadButtonDown(i, 15) && IsGamepadButtonDown(i, 17)
+            IsGamepadAvailable(i)
+                && ((IsGamepadButtonDown(i, 15) && IsGamepadButtonDown(i, 17))
+                    || (IsGamepadButtonDown(i, 16) && IsGamepadButtonDown(i, 17)))
         });
         if display && pm_chord && !self.pad_mouse_chord {
             self.pad_mouse = !self.pad_mouse;

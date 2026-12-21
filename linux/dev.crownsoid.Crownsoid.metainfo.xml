@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.16" date="2026-12-21">
+      <description>
+        <p>Live in-game performance HUD toggle (Off / Detailed / Single-line), enhanced virtual keyboard with symbol layer and 40 ms key hold, smoother Gamepad Mouse mode (L3+R3, scroll, L2/R2 clicks), and PS4 cover artwork.</p>
+        <p xml:lang="tr">Oyun içi canlı performans paneli geçişi (Kapalı / Ayrıntılı / Tek satır), sembol katmanlı ve 40 ms basılı tutmalı sanal klavye, geliştirilmiş Gamepad Fare modu (L3+R3, scroll, L2/R2 tık) ve PS4 kapak görselleri.</p>
+      </description>
+    </release>
     <release version="0.1.15" date="2026-12-21">
       <description>
         <p>Scrollable Sort &amp; Filter modals, Favorites, HDR 10-bit, remote keyboard language (EN-US/TR-Q/DE), single-line HUD, analog deadzone, and cross-platform diagnostics.</p>

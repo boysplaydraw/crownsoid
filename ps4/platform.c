@@ -36,6 +36,8 @@ static stbtt_fontinfo font[2];
 static int net_pool=-1, ssl=-1, http=-1, rng=-1, uid=-1;
 static bool saves;
 extern int32_t sceKernelRename(const char *,const char *);
+extern int32_t sceKernelMkdir(const char *,int);
+extern int32_t sceKernelChmod(const char *,int);
 static int storage_error;
 int storage_status(void){return storage_error;}
 static int previous_axis=-1;
@@ -363,59 +365,134 @@ done:
 
 static SDL_mutex *storage_guard;
 
-// The console save-data mount is per user. No credentials in /data or /app0.
+static int storage_file_rw(const char *dir,int user_id,unsigned char *bytes,int len,int write_mode) {
+    sceKernelMkdir(dir,0700);
+    char path[128]={0},temp[128]={0};
+    snprintf(path,sizeof path,"%s/session_%d.bin",dir,user_id);
+    snprintf(temp,sizeof temp,"%s/session_%d.tmp",dir,user_id);
+    if(write_mode){
+        if(len==0){
+            remove(path);
+            remove(temp);
+            storage_error=0;
+            return 0;
+        }
+        FILE *fp=fopen(temp,"wb");
+        if(!fp){storage_error=-3;return -1;}
+        size_t wrote=fwrite(bytes,1,(size_t)len,fp);
+        fflush(fp);
+        int closed=fclose(fp);
+        if(closed!=0 || wrote!=(size_t)len){
+            remove(temp);
+            storage_error=-4;
+            return -1;
+        }
+        sceKernelChmod(temp,0600);
+        if(sceKernelRename(temp,path)<0){
+            remove(temp);
+            storage_error=-5;
+            return -1;
+        }
+        storage_error=0;
+        return len;
+    }else{
+        FILE *fp=fopen(path,"rb");
+        if(!fp){
+            if(errno==ENOENT){storage_error=0;return 0;}
+            storage_error=-6;
+            return -1;
+        }
+        int rc=(int)fread(bytes,1,(size_t)len,fp);
+        int bad=ferror(fp) || rc==len;
+        fclose(fp);
+        if(bad){storage_error=-7;return -1;}
+        storage_error=0;
+        return rc;
+    }
+}
+
+// Try per-user PS4 SaveData first; on fake-signed GoldHEN PKGs where sceSaveDataMount2
+// fails (e.g. 0x809F0008), fall back cleanly to /data/crownsoid (or /download0/crownsoid).
 int storage(unsigned char *bytes,int len,int write_mode) {
     int current=-1;
     if(storage_guard) SDL_LockMutex(storage_guard);
     int rc=-1;
-    storage_error=sceUserServiceGetInitialUser(&current);
-    if(storage_error<0)goto finish;
-    if(uid<0)uid=current;
-    if(current<0 || current!=uid){storage_error=-2;goto finish;}
-    if(!saves){
-        storage_error=sceSaveDataInitialize3(0);
-        // A module already initialized by the runtime may still allow mounts.
-        saves=storage_error>=0;
+    int sd_err=sceUserServiceGetInitialUser(&current);
+    if(sd_err>=0 && current>=0){
+        if(uid<0)uid=current;
+    }else if(uid<0){
+        uid=0;
     }
-    OrbisSaveDataMount2 mount={0};
-    // The packed SDK result omits native trailing alignment.
-    union { OrbisSaveDataMountResult value; uint64_t space[8]; } result={0};
-    OrbisSaveDataDirName name={"Crownsoid"};
-    mount.userId=uid;
-    mount.dirName=&name;
-    mount.blocks=ORBIS_SAVE_DATA_BLOCKS_MIN2;
-    mount.mountMode=ORBIS_SAVE_DATA_MOUNT_MODE_RDWR|ORBIS_SAVE_DATA_MOUNT_MODE_CREATE2;
-    storage_error=sceSaveDataMount2(&mount,&result.value);
-    if(storage_error<0)goto finish;
-    saves=true;
-    char path[96]={0},temp[96]={0};
-    snprintf(path,sizeof path,"%s/session",result.value.mountPathName);
-    snprintf(temp,sizeof temp,"%s/session.tmp",result.value.mountPathName);
-    if(write_mode){
-        FILE *fp=fopen(temp,"wb");
-        storage_error=-3;
-        if(fp){
-            size_t wrote=len?fwrite(bytes,1,len,fp):0;
-            storage_error=-4;
-            if(!fclose(fp) && wrote==(size_t)len){
-                storage_error=sceKernelRename(temp,path);
-                if(storage_error>=0)rc=len;
-            }
-            if(rc<0)remove(temp);
+    if(sd_err>=0 && current>=0 && current==uid){
+        if(!saves){
+            sd_err=sceSaveDataInitialize3(0);
+            saves=sd_err>=0;
         }
-    }else{
-        FILE *fp=fopen(path,"rb");
-        if(fp){
-            rc=(int)fread(bytes,1,len,fp);
-            if(ferror(fp) || rc==len){rc=-1;storage_error=-5;}
-            fclose(fp);
-        }else if(errno==ENOENT)rc=0;
-        else storage_error=-6;
+        OrbisSaveDataMount2 mount={0};
+        union { OrbisSaveDataMountResult value; uint64_t space[8]; } result={0};
+        OrbisSaveDataDirName name={"Crownsoid"};
+        mount.userId=uid;
+        mount.dirName=&name;
+        mount.blocks=ORBIS_SAVE_DATA_BLOCKS_MIN2;
+        mount.mountMode=ORBIS_SAVE_DATA_MOUNT_MODE_RDWR|ORBIS_SAVE_DATA_MOUNT_MODE_CREATE2;
+        sd_err=sceSaveDataMount2(&mount,&result.value);
+        if(sd_err>=0){
+            saves=true;
+            char path[96]={0},temp[96]={0};
+            snprintf(path,sizeof path,"%s/session",result.value.mountPathName);
+            snprintf(temp,sizeof temp,"%s/session.tmp",result.value.mountPathName);
+            if(write_mode){
+                if(len==0){
+                    remove(path);
+                    remove(temp);
+                    rc=0;
+                }else{
+                    FILE *fp=fopen(temp,"wb");
+                    if(fp){
+                        size_t wrote=fwrite(bytes,1,(size_t)len,fp);
+                        if(!fclose(fp) && wrote==(size_t)len && sceKernelRename(temp,path)>=0)rc=len;
+                        else remove(temp);
+                    }
+                }
+            }else{
+                FILE *fp=fopen(path,"rb");
+                if(fp){
+                    rc=(int)fread(bytes,1,(size_t)len,fp);
+                    if(ferror(fp) || rc==len)rc=-1;
+                    fclose(fp);
+                }else if(errno==ENOENT)rc=0;
+            }
+            OrbisSaveDataMountPoint point={0};
+            memcpy(point.data,result.value.mountPathName,sizeof point.data);
+            int um=sceSaveDataUmount(&point);
+            if(um<0 && rc>=0)rc=-1;
+        }
     }
-    OrbisSaveDataMountPoint point={0};
-    memcpy(point.data,result.value.mountPathName,sizeof point.data);
-    int um=sceSaveDataUmount(&point);
-    if(um<0){storage_error=um;rc=-1;}
+    if(write_mode){
+        if(len==0){
+            storage_file_rw("/data/crownsoid",uid,bytes,0,1);
+            storage_file_rw("/download0/crownsoid",uid,bytes,0,1);
+            if(rc>=0){storage_error=0;goto finish;}
+            rc=0;storage_error=0;goto finish;
+        }
+        if(rc==len){
+            storage_error=0;
+            goto finish;
+        }
+        rc=storage_file_rw("/data/crownsoid",uid,bytes,len,1);
+        if(rc<0)rc=storage_file_rw("/download0/crownsoid",uid,bytes,len,1);
+    }else{
+        if(rc>0){
+            storage_error=0;
+            goto finish;
+        }
+        int f1=storage_file_rw("/data/crownsoid",uid,bytes,len,0);
+        if(f1>0){rc=f1;storage_error=0;goto finish;}
+        int f2=storage_file_rw("/download0/crownsoid",uid,bytes,len,0);
+        if(f2>0){rc=f2;storage_error=0;goto finish;}
+        if(rc==0 || f1==0 || f2==0){rc=0;storage_error=0;}
+        else{rc=-1;}
+    }
 finish:
     if(storage_guard) SDL_UnlockMutex(storage_guard);
     return rc;
@@ -627,6 +704,7 @@ extern void ps4_hwdec_poll_submit(void);
 void present(void){ps4_hwdec_frame_done();SDL_UpdateWindowSurface(window);}
 #include "net_ps4.c"
 #include "hid_ps4.c"
+#include "covers_ps4.c"
 #include "media.c"
 int event(void){
     ps4_hwdec_poll_submit();
@@ -691,10 +769,12 @@ int main(int argc,char **argv){
     storage_guard=SDL_CreateMutex();
     hid_init();
     network_init();
+    cover_init();
     int rc=crown_main();
     if(player){play_stop(0);while(!play_poll()){ps4_hwdec_poll_submit();pause_ms(10);}}
     SDL_AtomicSet(&job.stop,1);
     if(job.thread){SDL_WaitThread(job.thread,NULL);job.thread=NULL;}
+    cover_shutdown();
     hid_shutdown();
     if(http>=0)sceHttpTerm(http);
     if(ssl>=0)sceSslTerm(ssl);

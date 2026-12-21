@@ -51,7 +51,7 @@ public final class MainActivity extends Activity {
     private int tab,settingsTab,sortMode;
     private boolean favOnly;
     private long streamStartMs;
-    private String search="",storeFilter="",lastError="";
+    private String search="",storeFilter="",lastError="",lastHudRaw="Performans verileri bekleniyor…";
     private Button sortChip,filterChip,favChip;
     private SpeedTest.Report speedReport;
     private String speedStatus="";
@@ -95,7 +95,15 @@ public final class MainActivity extends Activity {
     private LinearLayout modalCard;
     private View uiFocus,modalReturnFocus;
     private int listRow=-1,heldDir;
-    private boolean selectDown,startDown;
+    private boolean selectDown,startDown,l1Down,r1Down,startChordUsed;
+    private TextView mouseBadge;
+    private View cursorDot;
+    private final Runnable startHoldMenu=()->{
+        if("stream".equals(screen) && modal==null && startDown && !startChordUsed){
+            startChordUsed=true;
+            streamMenu();
+        }
+    };
     private final Runnable repeatMove=()->{
         if(heldDir!=0 && (modal!=null || (!"stream".equals(screen) && !"ending".equals(screen)))){
             navigateUi(heldDir);
@@ -1555,7 +1563,7 @@ public final class MainActivity extends Activity {
         panel.addView(toggleCard("Doğrudan tıklama","Kapalıyken ekran dokunmatik yüzey (trackpad) gibi çalışır.",
             prefs.getBoolean("direct_click",true),
             (v,on)->prefs.edit().putBoolean("direct_click",on).apply()),cardMargin());
-        panel.addView(toggleCard("Gamepad fare modu","Sağ/sol analog imleci hareket ettirir (Start+R3 kısayolu). R1/A sol tık, L1/B sağ tık.",
+        panel.addView(toggleCard("Gamepad fare modu","Sol analog imleç, Sağ analog/D-pad scroll (L3+R3 veya Start+R3). A/R1/R2 sol tık, B/L1/L2 sağ tık.",
             prefs.getBoolean("gamepad_mouse",false),
             (v,on)->prefs.edit().putBoolean("gamepad_mouse",on).apply()),cardMargin());
         LinearLayout dzCard=settingCard("Analog ölü bölge (deadzone)");
@@ -2118,6 +2126,7 @@ public final class MainActivity extends Activity {
         loading.addView(page,-1,-2);
         root.addView(loading,-1,-1);
         controls=new TouchControls(this,getSystemService(InputManager.class),this::streamMenu,this::openSystemKeyboard,!tv,supportsPip()?this::openPip:null);
+        controls.setHudToggle(()->cycleHud(true));
         if(!tv){
             controls.setInitialMode(TOUCH_MODE_VALUES[clampIndex(pref("touch_mode",1),TOUCH_MODE_VALUES.length,1)]);
             controls.setAlpha(TOUCH_ALPHAS[clampIndex(pref("touch_alpha",3),TOUCH_ALPHAS.length,3)]/100f);
@@ -2323,12 +2332,20 @@ public final class MainActivity extends Activity {
                             int dzIdx=clampIndex(pref("stick_deadzone",1),DEADZONE_VALS.length,1);
                             input.setGamepadOptions(DEADZONE_VALS[dzIdx],prefs.getBoolean("controller_rumble",true));
                             stream.rumbleListener=(lg,sm)->{Input cur=input;if(cur!=null)cur.rumble(lg,sm);};
+                            input.onCursorMove=(nx,ny)->ui.post(MainActivity.this::updateMouseOverlay);
                             input.onMouseModeToggle=()->ui.post(()->{
                                 Input cur=input;
+                                updateMouseOverlay();
                                 if(cur!=null)Toast.makeText(MainActivity.this,
-                                    cur.isGamepadMouseMode()?"Gamepad fare modu: Açık (Analog + A/B)":"Gamepad fare modu: Kapalı",
+                                    cur.isGamepadMouseMode()?"Fare modu • A/R2: Sol • B/L2: Sağ • Sağ/D-pad: Scroll":"Gamepad modu (L3+R3: Fare)",
                                     Toast.LENGTH_SHORT).show();
                             });
+                            updateMouseOverlay();
+                            if(input.hasGamepad()){
+                                Toast.makeText(MainActivity.this,
+                                    "Start basılı: Menü • Start+L1: Panel • L3+R3: Fare • Start+Y: Klavye",
+                                    Toast.LENGTH_LONG).show();
+                            }
                             int scIdx=clampIndex(pref("ctrl_scale",1),CONTROL_SCALES.length,1);
                             controls.setAppearance(CONTROL_SCALES[scIdx]/100f,hapticsOn);
                         }catch(LinkageError e){stopGame("Rust giriş modülü yüklenemedi.");}
@@ -2366,7 +2383,7 @@ public final class MainActivity extends Activity {
                     if(retry!=null)return;
                     status.setText(reason);
                     offerRetry(g,request);
-                }),msg->later(g,()->hud.setText(formatHud(msg))),msg->later(g,()->{
+                }),msg->later(g,()->{lastHudRaw=msg;hud.setText(formatHud(msg));}),msg->later(g,()->{
                     if(retry==null)status.setText(msg);
                 }));
             stream.configureStream(prefs.getBoolean("hdr",false),KB_LANG_CODES[kbIdx],KB_LANG_WIN[kbIdx],prefs.getBoolean("force_relay",false));
@@ -2399,7 +2416,10 @@ public final class MainActivity extends Activity {
         }
         SpannableStringBuilder sb=new SpannableStringBuilder();
         sb.append("● ");
-        sb.setSpan(new ForegroundColorSpan(MINT),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int dotColor=MINT;
+        java.util.regex.Matcher lm=java.util.regex.Pattern.compile("%\\s*([1-9][0-9]*)|([1-9][0-9]*)\\s*%").matcher(raw);
+        if(lm.find())dotColor=WARN;
+        sb.setSpan(new ForegroundColorSpan(dotColor),0,1,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         int start=sb.length();
         sb.append(text);
         int nl=text.indexOf('\n');
@@ -2449,7 +2469,52 @@ public final class MainActivity extends Activity {
                 }
             });
     }
+    private void updateMouseOverlay(){
+        boolean show=input!=null && input.isGamepadMouseMode() && "stream".equals(screen) && root!=null;
+        if(!show){
+            if(mouseBadge!=null)mouseBadge.setVisibility(View.GONE);
+            if(cursorDot!=null)cursorDot.setVisibility(View.GONE);
+            return;
+        }
+        if(mouseBadge==null){
+            mouseBadge=text("● FARE • A/R2: Sol • B/L2: Sağ • Sağ/D-pad: Scroll • L3+R3: Pad",11,INK);
+            mouseBadge.setTypeface(Typeface.DEFAULT_BOLD);
+            mouseBadge.setBackground(box(0xdc0b121c,MINT,12,1));
+            mouseBadge.setPadding(dp(11),dp(5),dp(11),dp(5));
+            mouseBadge.setClickable(false);mouseBadge.setFocusable(false);
+            FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+            bp.topMargin=dp(tv?16:46);
+            root.addView(mouseBadge,bp);
+        }
+        if(cursorDot==null){
+            cursorDot=new View(this);
+            GradientDrawable dotBg=new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(MINT);
+            dotBg.setStroke(Math.max(1,dp(2)),0xffffffff);
+            cursorDot.setBackground(dotBg);
+            cursorDot.setClickable(false);cursorDot.setFocusable(false);
+            int sz=dp(14);
+            root.addView(cursorDot,new FrameLayout.LayoutParams(sz,sz,Gravity.LEFT|Gravity.TOP));
+        }
+        mouseBadge.setVisibility(View.VISIBLE);
+        cursorDot.setVisibility(View.VISIBLE);
+        mouseBadge.bringToFront();
+        cursorDot.bringToFront();
+        int sz=dp(14);
+        float vx=video!=null?video.getLeft():0f;
+        float vy=video!=null?video.getTop():0f;
+        float vw=video!=null && video.getWidth()>0?video.getWidth():root.getWidth();
+        float vh=video!=null && video.getHeight()>0?video.getHeight():root.getHeight();
+        cursorDot.setTranslationX(vx+input.cursorX()*vw-sz/2f);
+        cursorDot.setTranslationY(vy+input.cursorY()*vh-sz/2f);
+    }
     private void releaseGame(){
+        ui.removeCallbacks(startHoldMenu);
+        l1Down=false;r1Down=false;startChordUsed=false;
+        if(mouseBadge!=null && root!=null)root.removeView(mouseBadge);
+        if(cursorDot!=null && root!=null)root.removeView(cursorDot);
+        mouseBadge=null;cursorDot=null;
         closeModal();
         closeSystemKeyboard();
         loading=null;
@@ -2484,7 +2549,27 @@ public final class MainActivity extends Activity {
             showModal("Oturum Özeti",body,new String[]{"Kapat"},new Runnable[]{()->{}});
         }
     }
-    private void toggleOverlay(){overlay=!overlay;hud.setVisibility(overlay?View.VISIBLE:View.GONE);}
+    private String hudStateName(){
+        if(!overlay)return "Kapalı";
+        return pref("hud_style",0)==1?"Tek satır":"Ayrıntılı";
+    }
+    private void cycleHud(boolean showToast){
+        if(!overlay){
+            overlay=true;
+            set("hud_style",0);
+        }else if(pref("hud_style",0)==0){
+            set("hud_style",1);
+        }else{
+            overlay=false;
+        }
+        prefs.edit().putBoolean("overlay",overlay).apply();
+        if(hud!=null){
+            hud.setVisibility(overlay?View.VISIBLE:View.GONE);
+            hud.setText(formatHud(lastHudRaw));
+        }
+        if(showToast)Toast.makeText(this,"Performans paneli: "+hudStateName(),Toast.LENGTH_SHORT).show();
+    }
+    private void toggleOverlay(){cycleHud(true);}
     private void closeModal(){
         stopRepeat();
         View restore=modalReturnFocus;
@@ -2607,12 +2692,35 @@ public final class MainActivity extends Activity {
     private void streamMenu(){
         if(!"stream".equals(screen) || modal!=null)return;
         boolean gm=input!=null && input.isGamepadMouseMode();
-        showModal("Crownsoid",null,
-            new String[]{"Devam et","Panel: "+(overlay?"Kapat":"Aç"),"Gamepad fare: "+(gm?"Kapat":"Aç"),"Oyuna Esc gönder","Yayından ayrıl","Oturumu sonlandır"},
+        String gameName=activeGame!=null?activeGame.name:"";
+        if(gameName.isEmpty() && launch!=null)for(List<JSONObject> games:cache.values())
+            for(JSONObject game:games)if(id(game)==launch.app)gameName=title(game);
+        String sub=(gameName.isEmpty()?"":gameName+"  •  ")+(gm?"Fare Modu":"Gamepad Modu");
+        showModal("Oturum Menüsü",sub,
+            new String[]{
+                "Oyuna dön",
+                "Kontrol: "+(gm?"Fare Modu → Gamepad":"Gamepad → Fare Modu"),
+                "Sanal klavye",
+                "Performans paneli: "+hudStateName(),
+                "Oyuna Esc gönder",
+                "Yayından ayrıl",
+                "Oturumu sonlandır"
+            },
             new Runnable[]{
                 ()->{},
+                ()->{
+                    if(input!=null){
+                        boolean next=!input.isGamepadMouseMode();
+                        input.setGamepadMouseMode(next);
+                        prefs.edit().putBoolean("gamepad_mouse",next).apply();
+                        updateMouseOverlay();
+                    }
+                },
+                ()->{
+                    if(!tv)openSystemKeyboard();
+                    else if(controls!=null)controls.openKeyboard();
+                },
                 this::toggleOverlay,
-                ()->{if(input!=null){boolean next=!input.isGamepadMouseMode();input.setGamepadMouseMode(next);prefs.edit().putBoolean("gamepad_mouse",next).apply();}},
                 ()->{if(input!=null)input.keyPair(27);},
                 ()->stopGame(""),
                 ()->{if(launch!=null)confirmEnd(launch.app,launch.sid);}
@@ -2713,11 +2821,43 @@ public final class MainActivity extends Activity {
         }
         if("stream".equals(screen)){
             if(k==KeyEvent.KEYCODE_BUTTON_SELECT)selectDown=e.getAction()==KeyEvent.ACTION_DOWN;
-            if(k==KeyEvent.KEYCODE_BUTTON_START)startDown=e.getAction()==KeyEvent.ACTION_DOWN;
-            if(selectDown && startDown){
-                selectDown=false;startDown=false;
+            if(k==KeyEvent.KEYCODE_BUTTON_L1)l1Down=e.getAction()==KeyEvent.ACTION_DOWN;
+            if(k==KeyEvent.KEYCODE_BUTTON_R1)r1Down=e.getAction()==KeyEvent.ACTION_DOWN;
+            if(k==KeyEvent.KEYCODE_BUTTON_START){
+                if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                    startDown=true;startChordUsed=false;
+                    ui.removeCallbacks(startHoldMenu);
+                    ui.postDelayed(startHoldMenu,550);
+                }else if(e.getAction()==KeyEvent.ACTION_UP){
+                    boolean used=startChordUsed;
+                    startDown=false;startChordUsed=false;
+                    ui.removeCallbacks(startHoldMenu);
+                    if(used)return true;
+                }
+            }
+            if(startDown && (selectDown || (l1Down && r1Down))){
+                startChordUsed=true;
+                selectDown=false;
+                ui.removeCallbacks(startHoldMenu);
                 streamMenu();
                 return true;
+            }
+            if(startDown && k==KeyEvent.KEYCODE_BUTTON_L1 && !r1Down && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                startChordUsed=true;
+                ui.removeCallbacks(startHoldMenu);
+                cycleHud(true);
+                return true;
+            }
+            if(startDown && k==KeyEvent.KEYCODE_BUTTON_Y && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                startChordUsed=true;
+                ui.removeCallbacks(startHoldMenu);
+                if(!tv)openSystemKeyboard();
+                else if(controls!=null)controls.openKeyboard();
+                return true;
+            }
+            if(startDown && k==KeyEvent.KEYCODE_BUTTON_THUMBR && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                startChordUsed=true;
+                ui.removeCallbacks(startHoldMenu);
             }
             if(k==KeyEvent.KEYCODE_MENU || k==KeyEvent.KEYCODE_F10 || k==KeyEvent.KEYCODE_BUTTON_MODE){
                 if(e.getAction()==KeyEvent.ACTION_UP)streamMenu();return true;
@@ -2807,7 +2947,8 @@ public final class MainActivity extends Activity {
     @Override protected void onStop(){
         isStopped=true;
         stopRepeat();
-        selectDown=false;startDown=false;
+        ui.removeCallbacks(startHoldMenu);
+        selectDown=false;startDown=false;l1Down=false;r1Down=false;startChordUsed=false;
         if(launch!=null)stopGame("");
         super.onStop();
     }
