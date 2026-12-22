@@ -109,16 +109,28 @@ pub fn current(call:impl FnMut(&str)->R<(i32,Value)>)->R<Option<Active>>{
     if found.as_ref().is_some_and(|a|a.app==0){return Err(CHECK)}
     Ok(found)
 }
+pub fn is_details_closed(code:i32,v:&Value)->bool{
+    if matches!(code,400|404|410|422){return true}
+    if code==200{
+        let d=data(v);
+        if d.is_null() || d.as_object().is_some_and(|o|o.is_empty()){return true}
+        if ended(&state(d)){return true}
+    }
+    false
+}
 #[derive(Debug,PartialEq)]
 pub enum Action{Resume,Switch,New}
-pub fn decide(found:Option<&Active>,app:u64,expected:Option<&Active>)->R<Action>{
-    if let Some(expected)=expected{
-        if !found.is_some_and(|a|a.sid==expected.sid&&a.app==expected.app){return Err(CHANGED)}
+pub fn decide(found:Option<&Active>,app:u64,resume_only:Option<&Active>)->R<Action>{
+    if let Some(expected)=resume_only{
+        return if found.is_some_and(|a|a.sid==expected.sid&&a.app==expected.app&&a.app==app){
+            Ok(Action::Resume)
+        }else{
+            Err(CHANGED)
+        };
     }
     match found{
         Some(a) if a.app==app=>Ok(Action::Resume),
-        Some(_) if expected.is_some()=>Ok(Action::Switch),
-        Some(_)=>Err(CHANGED),
+        Some(_)=>Ok(Action::Switch),
         None=>Ok(Action::New)
     }
 }
@@ -186,11 +198,23 @@ mod tests{
     #[test]fn resume_and_switch(){
         let a=current(|_|Ok((200,playing()))).unwrap().unwrap();
         assert_eq!(a.name,"Test");assert_eq!(a.app,12);
+        // Normal library launch (resume_only = None) always resumes same game, switches different game, or starts new.
         assert_eq!(decide(Some(&a),12,None),Ok(Action::Resume));
-        assert_eq!(decide(Some(&a),33,Some(&a)),Ok(Action::Switch));
-        assert!(decide(Some(&a),33,None).is_err());
-        assert!(decide(None,12,Some(&a)).is_err());
+        assert_eq!(decide(Some(&a),33,None),Ok(Action::Switch));
         assert_eq!(decide(None,33,None),Ok(Action::New));
+        // Explicit resume (resume_only = Some(&a)) enforces exact matching active session.
+        assert_eq!(decide(Some(&a),12,Some(&a)),Ok(Action::Resume));
+        assert!(decide(Some(&a),33,Some(&a)).is_err());
+        assert!(decide(None,12,Some(&a)).is_err());
+        // is_details_closed helper checks closed HTTP codes and JSON states.
+        assert!(is_details_closed(404,&Value::Null));
+        assert!(is_details_closed(410,&Value::Null));
+        assert!(is_details_closed(400,&Value::Null));
+        assert!(is_details_closed(422,&Value::Null));
+        assert!(is_details_closed(200,&json!({"data":null})));
+        assert!(is_details_closed(200,&json!({"data":{}})));
+        assert!(is_details_closed(200,&json!({"data":{"status":"ENDED","sessionId":"abc"}})));
+        assert!(!is_details_closed(200,&json!({"data":{"status":"RUNNING","sessionId":"abc"}})));
     }
     #[test]fn ambiguous_or_unavailable(){
         assert!(current(|_|Ok((500,Value::Null))).is_err());

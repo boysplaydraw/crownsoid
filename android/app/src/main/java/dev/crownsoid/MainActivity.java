@@ -58,6 +58,7 @@ public final class MainActivity extends Activity {
     private boolean speedRunning;
     private final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();
     private Updater.ReleaseInfo availableUpdate;
+    private List<Updater.ReleaseNotes> releaseChangelog=Collections.emptyList();
     private String updateStatus="";
     private boolean updateChecking,updateDownloading,startupUpdateChecked;
     private int updateProgress;
@@ -1983,6 +1984,15 @@ public final class MainActivity extends Activity {
             bp.bottomMargin=dp(8);
             updCard.addView(bar,bp);
         }
+        if(availableUpdate!=null && availableUpdate.notes!=null && !availableUpdate.notes.isEmpty()){
+            TextView chHeader=text("Bu güncellemede değişenler ("+availableUpdate.tag+"):",12,MINT);
+            chHeader.setPadding(dp(2),dp(2),dp(2),dp(2));
+            updCard.addView(chHeader);
+            TextView chBody=text(availableUpdate.notes,12,SOFT);
+            chBody.setLineSpacing(dp(2),1.2f);
+            chBody.setPadding(dp(2),0,dp(2),dp(8));
+            updCard.addView(chBody);
+        }
         LinearLayout updActions=row();
         if(availableUpdate!=null){
             Updater.ReleaseInfo rel=availableUpdate;
@@ -2018,15 +2028,24 @@ public final class MainActivity extends Activity {
         panel.addView(compCard,cardMargin());
 
         LinearLayout logCard=settingCard("Sürüm Notları (Değişiklik Günlüğü)");
-        String notes="v0.1.15\n"
-            +"• Sırala ve Mağaza filtresi için kaydırılabilir seçim menüleri\n"
-            +"• Boosteroid HDR (10-bit), Klavye dili (TR-Q / EN-US / DE) ve TURN röle modu\n"
-            +"• Parmak faresi hassasiyeti, trackpad/doğrudan tıklama ve Gamepad fare modu (Start+R3)\n"
-            +"• Analog ölü bölge (deadzone) ve oyun içi gamepad titreşimi (rumble)\n"
-            +"• Favori oyunlar (★), oturum özeti, sıra hazır sesli uyarısı\n"
-            +"• Codec & Donanım Tanılama, pil optimizasyonu kontrolü ve maskelenmiş günlükler\n\n"
-            +"v0.1.13\n"
-            +"• Birleşik Obsidian/Mint arayüz, kapak görselleri, PiP ve GitHub güncelleme";
+        String notes;
+        if(!releaseChangelog.isEmpty()){
+            StringBuilder sb=new StringBuilder();
+            for(int i=0;i<releaseChangelog.size();i++){
+                Updater.ReleaseNotes entry=releaseChangelog.get(i);
+                if(i>0)sb.append("\n\n");
+                sb.append(entry.tag).append('\n').append(entry.notes);
+            }
+            notes=sb.toString();
+        }else{
+            notes="v0.1.17\n"
+                +"• Canlı GitHub Değişiklik Günlüğü (yeni güncelleme kartında ve Hakkında ekranında)\n"
+                +"• Depo genelinde CHANGELOG.md ve PS4 v01.19 oturum sonlandırma / drift düzeltmeleri\n\n"
+                +"v0.1.16\n"
+                +"• Oyun içi 3 kademeli performans paneli (Start+L1 / F3 / FPS düğmesi)\n"
+                +"• Sembol katmanlı sanal klavye (#@!) ve 40 ms tuş basılı tutma\n"
+                +"• Geliştirilmiş Gamepad Fare modu (L3+R3 / Start+R3, scroll, L2/R2 tık)";
+        }
         TextView notesView=text(notes,12,SOFT);
         notesView.setLineSpacing(dp(2),1.25f);
         notesView.setPadding(dp(2),0,dp(2),0);
@@ -2041,11 +2060,13 @@ public final class MainActivity extends Activity {
         String ver=appVersionName();
         updateExecutor.execute(()->{
             try{
-                Updater.ReleaseInfo found=Updater.check(ver);
+                Updater.CheckResult result=Updater.checkWithChangelog(ver);
+                Updater.ReleaseInfo found=result.available;
                 ui.post(()->{
                     if(isDestroyed())return;
                     updateChecking=false;
                     availableUpdate=found;
+                    if(!result.changelog.isEmpty())releaseChangelog=result.changelog;
                     updateStatus=found!=null?"Yeni sürüm hazır: "+found.tag:"Güncel sürümdesiniz (v"+ver+")";
                     if("settings".equals(screen) && settingsTab==4)settings();
                     else if("library".equals(screen) && found!=null)library(false);

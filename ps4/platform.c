@@ -41,6 +41,8 @@ extern int32_t sceKernelChmod(const char *,int);
 static int storage_error;
 int storage_status(void){return storage_error;}
 static int previous_axis=-1;
+static SDL_atomic_t ui_stick_nav;
+void ui_set_stick_nav(int enabled){SDL_AtomicSet(&ui_stick_nav,enabled?1:0);}
 extern int crown_main(void);
 extern int ps4_crypto_init(void);
 // Rust uses panic=abort. Do not allow an unwind across this FFI boundary.
@@ -736,10 +738,10 @@ int event(void){
     }
     if(pad && !SDL_JoystickGetAttached(pad)){SDL_JoystickClose(pad);pad=NULL;}
     if(!pad && SDL_NumJoysticks()>0)pad=SDL_JoystickOpen(0);
-    if(pad){
+    if(pad && !player && SDL_AtomicGet(&ui_stick_nav)!=0){
         static uint32_t next;
         int x=SDL_JoystickGetAxis(pad,0), y=SDL_JoystickGetAxis(pad,1);
-        int d=x<-18000?15:x>18000?16:y<-18000?13:y>18000?14:-1;
+        int d=x<-25000?15:x>25000?16:y<-25000?13:y>25000?14:-1;
         uint32_t now=SDL_GetTicks();
         if(d>=0 && (d!=previous_axis || (int32_t)(now-next)>=0)){
             next=now+(d==previous_axis?135:340);
@@ -767,6 +769,7 @@ int main(int argc,char **argv){
     sceUserServiceInitialize(NULL);
     sceUserServiceGetInitialUser(&uid);
     storage_guard=SDL_CreateMutex();
+    SDL_AtomicSet(&ui_stick_nav,1);
     hid_init();
     network_init();
     cover_init();

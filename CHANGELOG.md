@@ -1,0 +1,33 @@
+# Değişiklik Günlüğü (Changelog)
+
+Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
+
+## v0.1.17 (2026-12-22)
+- Canlı Değişiklik Günlüğü: PS4, Android ve Windows istemcileri GitHub Releases notlarını doğrudan uygulama içinde (yeni güncelleme kartında ve Hakkında sekmesinde) otomatik gösterir; çevrimdışı modda yerleşik özet kullanılır.
+- Depo genelinde `CHANGELOG.md` eklendi ve `README.md` bağlantısı güncellendi.
+- PS4 oturum sonlandırma düzeltmesi (`v01.19`): `terminating` sinyali soket kapanmadan önce gönderilir, hayalet aktif oturumlar `/session/details` ile doğrulanır ve kapanış sırasında canlı "OTURUM KAPATILIYOR" ekranı gösterilir.
+- PS4 oyun değiştirme düzeltmesi: GTA 4 gibi bir oyundan başka bir oyuna geçişte otomatik oturum değiştirme çalışır; L2 ile devam seçeneği ise yine tam oturum eşleşmesini korur.
+- PS4 sol analog kayması (stick drift) koruması: oyun içi menü ve sanal klavyede yalnızca D-pad aktif; ana menü için "Menüde sol analog" anahtarı ve 4. ölü bölge seviyesi (Çok Geniş 34) eklendi.
+- Tüm platform sürümleri `v0.1.17` olarak hizalandı (PS4 PKG `v01.19`, Android `0.1.17-android.14`, Windows/Linux `0.1.17`).
+
+## v0.1.16 (2026-12-21)
+- Canlı oyun içi performans paneli geçişi: PS4 (`OPTIONS+L1`), Android (`Start+L1`, `F3`, üst çubuk `FPS` düğmesi) ve Windows (`F3`, `Start+L1`) üzerinde `Kapalı → Ayrıntılı → Tek satır` döngüsü.
+- Geliştirilmiş sanal klavye (PS4 ve Android): `#@!` sembol katmanı, 40 ms tuş basılı tutma ve 20 ms aralık ile güvenilir metin girişi.
+- Geliştirilmiş Gamepad Fare modu: `L3+R3` / `Start+R3` geçişi, sol analog kuadratik eğri, `Cross/A/R1/R2` sol tık, `Circle/B/L1/L2` sağ tık ve sağ analog / D-pad kaydırma.
+- PS4 asenkron oyun kapak görselleri (yetki başlığı göndermeyen önbellek), güvenilir Oturum Menüsü (`OPTIONS` basılı tutma) ve varsayılan donanım Videodec2 çözücüsü.
+- PS4 oturum kaydında GoldHEN SaveData yedeği eklendi.
+
+## v0.1.15 (2026-12-21)
+- Sırala ve Mağaza filtresi için kaydırılabilir seçim menüleri.
+- Favori oyunlar (`★`), Boosteroid HDR (10-bit) ve uzak klavye dili (`EN-US` / `TR-Q` / `DE`) desteği.
+- Tek satır performans göstergesi (HUD), analog ölü bölge ayarları ve oyun içi titreşim (rumble).
+- Çapraz platform tanılama araçları, maskelenmiş günlükler ve Android pil optimizasyonu kontrolü.
+
+## v0.1.14 (2026-12-21)
+- 4 sekmeli Ayarlar arayüzü (Yayın, Arayüz, Hata Bildir, Hakkında) ve GitHub issue bildirim kısayolları.
+- Boosteroid sunucu MS gecikme testi ve aktif TURN + Google STUN yedeği.
+- GitHub otomatik güncelleme desteği: Windows kurulum sihirbazı, Android APK, Linux AppImage ve PS4 QR yönlendirmesi.
+
+## v0.1.13 (2026-12-20)
+- Birleşik Obsidian/Mint arayüzü, kenarlıklı oyun kartları ve kapak desteği.
+- Windows, Android / Android TV, Linux ve PS4 için temel çok platformlu paketleme iyileştirmeleri.

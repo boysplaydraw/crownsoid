@@ -77,7 +77,7 @@ fn qr_url(url:&str)->Option<QrCode>{
 struct Session {
     auth:String,extra:String,refresh:String,
     res:u8,fps:u8,mbps:u8,hwdec:u8,hud:u8,auto_update:u8,
-    kb_lang:u8,deadzone:u8,rumble:u8,diag_log:u8,
+    kb_lang:u8,deadzone:u8,rumble:u8,diag_log:u8,ui_stick:u8,
     favorites:Vec<u64>,
     last:Option<Active>,
 }
@@ -86,7 +86,7 @@ impl Default for Session{
         Self{
             auth:String::new(),extra:String::new(),refresh:String::new(),
             res:0,fps:0,mbps:15,hwdec:1,hud:0,auto_update:1,
-            kb_lang:0,deadzone:1,rumble:1,diag_log:1,
+            kb_lang:0,deadzone:1,rumble:1,diag_log:1,ui_stick:1,
             favorites:Vec::new(),
             last:None,
         }
@@ -107,8 +107,8 @@ fn hud_name(hud:u8)->&'static str{match hud{1=>"Ayrıntılı",2=>"Tek satır",_=
 fn kb_lang_name(lang:u8)->&'static str{match lang{1=>"Türkçe Q (1055)",2=>"Deutsch (1031)",_=>"EN-US (1033)"}}
 fn kb_lang_code(lang:u8)->&'static str{match lang{1=>"tr",2=>"de",_=>"en"}}
 fn kb_lang_win(lang:u8)->u32{match lang{1=>1055,2=>1031,_=>1033}}
-fn deadzone_name(dz:u8)->&'static str{match dz{0=>"Dar (8)",2=>"Geniş (22)",_=>"Normal (14)"}}
-fn deadzone_radius(dz:u8)->i32{match dz{0=>8,2=>22,_=>14}}
+fn deadzone_name(dz:u8)->&'static str{match dz{0=>"Dar (8)",2=>"Geniş (22)",3=>"Çok Geniş (34)",_=>"Normal (14)"}}
+fn deadzone_radius(dz:u8)->i32{match dz{0=>8,2=>22,3=>34,_=>14}}
 fn toggle_favorite(favs:&mut Vec<u64>,id:u64)->bool{
     if id==0{return false}
     if let Some(pos)=favs.iter().position(|&x|x==id){
@@ -211,8 +211,9 @@ impl Session{
     fn encoded(&self)->Vec<u8>{
         json!({"access_token":self.auth,"authorization_data":self.extra,"refresh_token":self.refresh,
                "res":self.res,"fps":self.fps,"mbps":valid_mbps(self.mbps),"hwdec":self.hwdec,"hud":self.hud.min(2),
-               "auto_update":self.auto_update,"kb_lang":self.kb_lang.min(2),"deadzone":self.deadzone.min(2),
+               "auto_update":self.auto_update,"kb_lang":self.kb_lang.min(2),"deadzone":self.deadzone.min(3),
                "rumble":if self.rumble==0{0}else{1},"diag_log":if self.diag_log==0{0}else{1},
+               "ui_stick":if self.ui_stick==0{0}else{1},
                "favorites":self.favorites,
                "last":self.last.as_ref().map(|a|json!({"appId":a.app,"sessionId":a.sid,"appName":a.name}))}).to_string().into_bytes()
     }
@@ -226,9 +227,10 @@ impl Session{
         s.hud=match v.get("hud").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
         s.auto_update=match v.get("auto_update").and_then(Value::as_u64){Some(0)=>0,_=>1};
         s.kb_lang=match v.get("kb_lang").and_then(Value::as_u64){Some(1)=>1,Some(2)=>2,_=>0};
-        s.deadzone=match v.get("deadzone").and_then(Value::as_u64){Some(0)=>0,Some(2)=>2,_=>1};
+        s.deadzone=match v.get("deadzone").and_then(Value::as_u64){Some(0)=>0,Some(2)=>2,Some(3)=>3,_=>1};
         s.rumble=match v.get("rumble").and_then(Value::as_u64){Some(0)=>0,_=>1};
         s.diag_log=match v.get("diag_log").and_then(Value::as_u64){Some(0)=>0,_=>1};
+        s.ui_stick=match v.get("ui_stick").and_then(Value::as_u64){Some(0)=>0,_=>1};
         if let Some(arr)=v.get("favorites").and_then(Value::as_array){
             for item in arr.iter().take(64){
                 if let Some(id)=item.as_u64().filter(|&x|x>0){
@@ -405,9 +407,62 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.16";
+const PS4_RELEASE_VER:&str="0.1.17";
 #[derive(Clone,Debug,PartialEq)]
-struct UpdateInfo {tag:String,url:String}
+struct UpdateInfo {tag:String,url:String,notes:Vec<String>}
+#[derive(Clone,Debug,PartialEq)]
+struct ChangelogEntry {tag:String,lines:Vec<String>}
+fn strip_md_links(s:&str)->String{
+    let mut out=String::with_capacity(s.len());
+    let mut rest=s;
+    while let Some(open)=rest.find('['){
+        out.push_str(&rest[..open]);
+        let after_open=&rest[open+1..];
+        if let Some(mid)=after_open.find("]("){
+            let after_mid=&after_open[mid+2..];
+            if let Some(close)=after_mid.find(')'){
+                out.push_str(&after_open[..mid]);
+                rest=&after_mid[close+1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest=after_open;
+    }
+    out.push_str(rest);
+    out
+}
+fn clean_changelog_lines(body:&str,max_lines:usize)->Vec<String>{
+    let mut out=Vec::new();
+    let mut in_fence=false;
+    for raw in body.lines(){
+        if out.len()>=max_lines{break}
+        let mut t=raw.trim();
+        if t.starts_with("```"){in_fence=!in_fence;continue}
+        if in_fence || t.is_empty() || t.starts_with("<!--"){continue}
+        if t.len()>=3 && t.bytes().all(|b|matches!(b,b'-'|b'*'|b'_')){continue}
+        let mut is_heading=false;
+        while let Some(rest)=t.strip_prefix('#'){is_heading=true;t=rest.trim_start();}
+        if is_heading && t.is_empty(){continue}
+        let mut bullet=false;
+        for prefix in ["- ","* ","+ ","• "]{
+            if let Some(rest)=t.strip_prefix(prefix){t=rest.trim_start();bullet=true;break}
+        }
+        let unlinked=strip_md_links(t);
+        let cleaned=unlinked.replace("**","").replace("__","").replace('`',"");
+        let trimmed=cleaned.trim();
+        if trimmed.is_empty(){continue}
+        let prefixed=if bullet || !is_heading{format!("• {trimmed}")}else{String::from(trimmed)};
+        let count=prefixed.chars().count();
+        let line=if count>118{
+            let mut s:String=prefixed.chars().take(115).collect();
+            s.push_str("...");
+            s
+        }else{prefixed};
+        out.push(line);
+    }
+    out
+}
 fn parse_ver_triplet(raw:&str)->Option<(u32,u32,u32)>{
     let t=raw.trim();
     let s=t.strip_prefix('v').or_else(||t.strip_prefix('V')).unwrap_or(t);
@@ -441,13 +496,29 @@ fn parse_ps4_update(v:&Value,current:&str)->Option<UpdateInfo>{
         let url=field(entry,&["html_url"]);
         if !url.starts_with("https://github.com/boysplaydraw/crownsoid"){continue}
         if best.as_ref().is_none_or(|(bv,_)|ver>*bv){
-            best=Some((ver,UpdateInfo{tag:tag.into(),url:url.into()}));
+            let notes=clean_changelog_lines(field(entry,&["body"]),6);
+            best=Some((ver,UpdateInfo{tag:tag.into(),url:url.into(),notes}));
         }
     }
     best.map(|(_,info)|info)
 }
+fn parse_ps4_changelog(v:&Value,max_releases:usize)->Vec<ChangelogEntry>{
+    let Some(list)=v.as_array() else {return Vec::new()};
+    let mut entries:Vec<((u32,u32,u32),ChangelogEntry)>=Vec::new();
+    for entry in list{
+        if entry.get("draft").and_then(Value::as_bool)==Some(true)
+            || entry.get("prerelease").and_then(Value::as_bool)==Some(true){continue}
+        let tag=field(entry,&["tag_name"]);
+        let Some(ver)=parse_ver_triplet(tag) else {continue};
+        let lines=clean_changelog_lines(field(entry,&["body"]),6);
+        if lines.is_empty(){continue}
+        entries.push((ver,ChangelogEntry{tag:tag.into(),lines}));
+    }
+    entries.sort_by(|a,b|b.0.cmp(&a.0));
+    entries.into_iter().take(max_releases).map(|(_,e)|e).collect()
+}
 #[derive(Clone,Copy,PartialEq,Debug)]
-enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,UpdateCheck,Gateways,PingTest}
+enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,VerifyLive,UpdateCheck,Gateways,PingTest}
 fn pending(status:i32,body:&Value)->bool{
     matches!(status,202|204) || (status==401 && num(body,&["error_code"])==940199 && num(body,&["error_number"])==10000119)
 }
@@ -455,6 +526,7 @@ fn route(r:Request,page:usize,code:&str,s:&Session)->(String,String,bool){
     match r{
         Request::Active=>(cloud::ACTIVE.into(),String::new(),true),
         Request::Live=>(cloud::LIVE.into(),String::new(),true),
+        Request::VerifyLive=>(format!("/api/v1/streaming/session/details?sessionId={code}"),String::from("null"),true),
         Request::Login=>("/api/v1/auth/login/qr-code/sync".into(),json!({"auth-code":code,"clientId":6}).to_string(),false),
         Request::Renew=>("/api/v1/auth/refresh-token".into(),json!({"refresh_token":s.refresh}).to_string(),false),
         Request::Collections=>(format!("{APPS}/collections"),String::new(),true),
@@ -510,6 +582,7 @@ mod tests {
         assert_eq!(route(Request::Page(0),2,"",&s).0,"/api/v1/boostore/applications/installed?page=2&paginate=50");
         assert_eq!(route(Request::Page(5),3,"",&s).0,"/api/v1/boostore/applications?collection=5&page=3&paginate=50");
         assert_eq!(route(Request::Info(8),1,"",&s).0,"/api/v1/boostore/applications/8");
+        assert_eq!(route(Request::VerifyLive,1,"sid-123",&s).0,"/api/v1/streaming/session/details?sessionId=sid-123");
         assert!(route(Request::Collections,1,"",&s).2);
     }
     #[test] fn pairing(){
@@ -530,7 +603,7 @@ mod tests {
     #[test] fn local_roundtrip(){
         let s=Session{auth:"Bearer tok".into(),extra:"ex".into(),refresh:"rf".into(),
             res:1,fps:0,mbps:35,hwdec:0,hud:1,auto_update:1,
-            kb_lang:1,deadzone:2,rumble:0,diag_log:1,favorites:vec![7,42],
+            kb_lang:1,deadzone:2,rumble:0,diag_log:1,ui_stick:0,favorites:vec![7,42],
             last:Some(Active{app:77,sid:"sid-77".into(),name:"Game".into()})};
         let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
         let restored=Session::local(&v).unwrap();
@@ -556,19 +629,20 @@ mod tests {
     }
     #[test] fn opennow_ps4_prefs_and_favorites_roundtrip(){
         let old=Session::local(&json!({"access_token":"abc"})).unwrap();
-        assert_eq!((old.kb_lang,old.deadzone,old.rumble,old.diag_log,old.hud),(0,1,1,1,0));
+        assert_eq!((old.kb_lang,old.deadzone,old.rumble,old.diag_log,old.hud,old.ui_stick),(0,1,1,1,0,1));
         assert!(old.favorites.is_empty());
-        let mut s=Session{auth:"Bearer x".into(),kb_lang:1,deadzone:0,rumble:0,hud:2,diag_log:0,..Session::default()};
+        let mut s=Session{auth:"Bearer x".into(),kb_lang:1,deadzone:3,rumble:0,hud:2,diag_log:0,ui_stick:0,..Session::default()};
         assert!(toggle_favorite(&mut s.favorites,101));
         assert!(toggle_favorite(&mut s.favorites,202));
         assert!(!toggle_favorite(&mut s.favorites,101));
         let v:Value=serde_json::from_slice(&s.encoded()).unwrap();
         let r=Session::local(&v).unwrap();
-        assert_eq!((r.kb_lang,r.deadzone,r.rumble,r.hud,r.diag_log),(1,0,0,2,0));
+        assert_eq!((r.kb_lang,r.deadzone,r.rumble,r.hud,r.diag_log,r.ui_stick),(1,3,0,2,0,0));
         assert_eq!(r.favorites,vec![202]);
         assert_eq!(kb_lang_win(r.kb_lang),1055);
         assert_eq!(kb_lang_code(r.kb_lang),"tr");
-        assert_eq!(deadzone_radius(r.deadzone),8);
+        assert_eq!(deadzone_radius(r.deadzone),34);
+        assert_eq!(deadzone_name(r.deadzone),"Çok Geniş (34)");
     }
     #[test] fn rumble_parser_and_diag_sanitizer(){
         assert_eq!(parse_rumble_cmd(&json!({"type":"controller","action":"vibrate","strongMagnitude":0.5,"weakMagnitude":1.0})),Some((127,255)));
@@ -602,5 +676,32 @@ mod tests {
         assert_eq!(char_to_vk_shift('Ş',true),Some((b'S',true)));
         assert_eq!(mouse_wheel_delta(true),-1);
         assert_eq!(mouse_wheel_delta(false),1);
+    }
+    #[test] fn changelog_cleaning_and_release_parsing(){
+        let body="## Yenilikler\n- **Canlı** changelog [detay](https://github.com/boysplaydraw/crownsoid)\n* `terminating` sinyali düzeltildi\n---\n```\nignored code\n```\n<!-- hidden -->\n+ Sol analog ölü bölge Çok Geniş (34)\n";
+        let lines=clean_changelog_lines(body,6);
+        assert_eq!(lines[0],"Yenilikler");
+        assert_eq!(lines[1],"• Canlı changelog detay");
+        assert_eq!(lines[2],"• terminating sinyali düzeltildi");
+        assert_eq!(lines[3],"• Sol analog ölü bölge Çok Geniş (34)");
+        assert_eq!(lines.len(),4);
+
+        let long=format!("- {}","ş".repeat(140));
+        let truncated=clean_changelog_lines(&long,2);
+        assert_eq!(truncated[0].chars().count(),118);
+        assert!(truncated[0].ends_with("..."));
+
+        let api=json!([
+            {"tag_name":"v0.1.16","draft":false,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.16","body":"- Performans paneli","assets":[{"name":"PS4.pkg"}]},
+            {"tag_name":"v0.1.19-draft","draft":true,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.19","body":"- Taslak","assets":[{"name":"PS4.pkg"}]},
+            {"tag_name":"v0.1.18","draft":false,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.18","body":"- **Yeni** oturum kapatma","assets":[{"name":"PS4.pkg"}]}
+        ]);
+        let upd=parse_ps4_update(&api,"0.1.17").unwrap();
+        assert_eq!(upd.tag,"v0.1.18");
+        assert_eq!(upd.notes,vec!["• Yeni oturum kapatma"]);
+        let log=parse_ps4_changelog(&api,2);
+        assert_eq!(log.len(),2);
+        assert_eq!(log[0].tag,"v0.1.18");
+        assert_eq!(log[1].tag,"v0.1.16");
     }
 }

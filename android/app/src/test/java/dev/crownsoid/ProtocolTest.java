@@ -593,4 +593,30 @@ public class ProtocolTest {
         assertEquals(64,n[1]);
         assertNull(Stream.parseRumble(obj("type","controller","action","connected")));
     }
+    @Test public void updaterFormatsAndExtractsChangelog(){
+        String md="## Yenilikler\n- **Canlı** changelog [sayfa](https://github.com/boysplaydraw/crownsoid)\n* `F3` HUD geçişi\n---\n```\nkod\n```\n<!-- not -->\n";
+        assertEquals("Yenilikler\n• Canlı changelog sayfa\n• F3 HUD geçişi",Updater.formatReleaseNotes(md,6));
+
+        JSONArray releases=new JSONArray()
+            .put(obj("tag_name","v0.1.16","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.16",
+                "body","- Performans paneli",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",1234L,"browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.16/Android.apk"))))
+            .put(obj("tag_name","v0.1.19","draft",true,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.19",
+                "body","- Taslak"))
+            .put(obj("tag_name","v0.1.18","draft",false,"prerelease",false,
+                "html_url","https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.18",
+                "body","- **Yeni** değişiklik günlüğü",
+                "assets",new JSONArray().put(obj("name","Android.apk","size",2000L,"browser_download_url","https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.18/Android.apk"))));
+        Updater.ReleaseInfo sel=Updater.selectRelease(releases,"0.1.17-android.14");
+        assertNotNull(sel);
+        assertEquals("v0.1.18",sel.tag);
+        assertEquals("• Yeni değişiklik günlüğü",sel.notes);
+
+        java.util.List<Updater.ReleaseNotes> log=Updater.extractChangelog(releases,2);
+        assertEquals(2,log.size());
+        assertEquals("v0.1.18",log.get(0).tag);
+        assertEquals("v0.1.16",log.get(1).tag);
+    }
 }

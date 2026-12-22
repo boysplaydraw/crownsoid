@@ -26,6 +26,13 @@ pub struct ReleaseInfo {
     pub download_url: String,
     pub sha256: Option<String>,
     pub size: u64,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangelogEntry {
+    pub tag: String,
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,7 +51,7 @@ pub enum UpdateState {
 }
 
 enum Msg {
-    Checked(Result<Option<ReleaseInfo>, String>),
+    Checked(Result<(Option<ReleaseInfo>, Vec<ChangelogEntry>), String>),
     #[cfg(any(windows, target_os = "linux"))]
     Downloaded(Result<ReleaseInfo, String>),
 }
@@ -52,6 +59,7 @@ enum Msg {
 #[derive(Default)]
 pub struct Updater {
     pub state: UpdateState,
+    pub changelog: Vec<ChangelogEntry>,
     rx: Option<Receiver<Msg>>,
 }
 
@@ -219,6 +227,116 @@ fn pick_asset<'a>(assets: &'a JsonValue, os: &str, arch: &str) -> Option<(String
     best.map(|(_, name, url, digest, size)| (name, url, digest, size))
 }
 
+fn strip_markdown_links(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(mid) = after_open.find("](") {
+            let after_mid = &after_open[mid + 2..];
+            if let Some(close) = after_mid.find(')') {
+                out.push_str(&after_open[..mid]);
+                rest = &after_mid[close + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn clean_changelog_lines(body: &str, max_lines: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for raw in body.lines() {
+        if out.len() >= max_lines {
+            break;
+        }
+        let mut t = raw.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || t.is_empty() || t.starts_with("<!--") {
+            continue;
+        }
+        if t.len() >= 3 && t.bytes().all(|b| matches!(b, b'-' | b'*' | b'_')) {
+            continue;
+        }
+        let mut is_heading = false;
+        while let Some(rest) = t.strip_prefix('#') {
+            is_heading = true;
+            t = rest.trim_start();
+        }
+        if is_heading && t.is_empty() {
+            continue;
+        }
+        let mut bullet = false;
+        for prefix in ["- ", "* ", "+ ", "• "] {
+            if let Some(rest) = t.strip_prefix(prefix) {
+                t = rest.trim_start();
+                bullet = true;
+                break;
+            }
+        }
+        let unlinked = strip_markdown_links(t);
+        let cleaned = unlinked.replace("**", "").replace("__", "").replace('`', "");
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let prefixed = if bullet || !is_heading {
+            format!("• {trimmed}")
+        } else {
+            trimmed.to_owned()
+        };
+        let line = if prefixed.chars().count() > 112 {
+            let mut s: String = prefixed.chars().take(109).collect();
+            s.push_str("...");
+            s
+        } else {
+            prefixed
+        };
+        out.push(line);
+    }
+    out
+}
+
+pub fn extract_changelog(raw_json: &str, max_releases: usize) -> Vec<ChangelogEntry> {
+    let Ok(parsed) = json::parse(raw_json) else {
+        return Vec::new();
+    };
+    if !parsed.is_array() || max_releases == 0 {
+        return Vec::new();
+    }
+    let mut entries: Vec<((u32, u32, u32, u32), ChangelogEntry)> = Vec::new();
+    for entry in parsed.members() {
+        if entry["draft"].as_bool() == Some(true) || entry["prerelease"].as_bool() == Some(true) {
+            continue;
+        }
+        let tag = entry["tag_name"].as_str().unwrap_or("").trim();
+        let Some(ver) = parse_version(tag) else {
+            continue;
+        };
+        let lines = clean_changelog_lines(entry["body"].as_str().unwrap_or(""), 6);
+        if lines.is_empty() {
+            continue;
+        }
+        entries.push((
+            ver,
+            ChangelogEntry {
+                tag: tag.to_owned(),
+                lines,
+            },
+        ));
+    }
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.into_iter().take(max_releases).map(|(_, e)| e).collect()
+}
+
 pub fn select_release(
     raw_json: &str,
     current_version: &str,
@@ -260,6 +378,7 @@ pub fn select_release(
             _ => continue,
         };
         let name = entry["name"].as_str().unwrap_or(tag).trim();
+        let notes = clean_changelog_lines(entry["body"].as_str().unwrap_or(""), 6);
         let info = ReleaseInfo {
             tag: tag.to_owned(),
             name: if name.is_empty() {
@@ -272,6 +391,7 @@ pub fn select_release(
             download_url,
             sha256,
             size,
+            notes,
         };
         if best.as_ref().is_none_or(|(bv, _)| ver > *bv) {
             best = Some((ver, info));
@@ -757,12 +877,14 @@ impl Updater {
         self.state = UpdateState::Checking;
         thread::spawn(move || {
             let result = fetch_releases_json().map(|body| {
-                select_release(
+                let rel = select_release(
                     &body,
                     crate::VERSION,
                     std::env::consts::OS,
                     std::env::consts::ARCH,
-                )
+                );
+                let log = extract_changelog(&body, 3);
+                (rel, log)
             });
             let _ = tx.send(Msg::Checked(result));
         });
@@ -820,12 +942,18 @@ impl Updater {
             return false;
         };
         match rx.try_recv() {
-            Ok(Msg::Checked(Ok(Some(info)))) => {
+            Ok(Msg::Checked(Ok((Some(info), log)))) => {
                 self.rx = None;
+                if !log.is_empty() {
+                    self.changelog = log;
+                }
                 self.state = UpdateState::Available(info);
             }
-            Ok(Msg::Checked(Ok(None))) => {
+            Ok(Msg::Checked(Ok((None, log)))) => {
                 self.rx = None;
+                if !log.is_empty() {
+                    self.changelog = log;
+                }
                 self.state = UpdateState::UpToDate;
             }
             Ok(Msg::Checked(Err(e))) => {
@@ -967,5 +1095,25 @@ mod tests {
         assert!(url.contains("title=Windows%3A%20Hata%20bildirimi"));
         assert!(url.contains("body=Sat%C4%B1r%201%0ATest%20%26%20100%25"));
         assert!(!url.contains(' '));
+    }
+
+    #[test]
+    fn cleans_and_extracts_changelog() {
+        let md = "## Yenilikler\n- **Canlı** changelog [detay](https://github.com/boysplaydraw/crownsoid)\n* `F3` HUD\n---\n```\nignored\n```\n<!-- comment -->\n";
+        assert_eq!(
+            clean_changelog_lines(md, 6),
+            vec!["Yenilikler", "• Canlı changelog detay", "• F3 HUD"]
+        );
+        let sample = r#"[
+          {"tag_name":"v0.1.16","draft":false,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.16","body":"- Performans paneli","assets":[{"name":"Crownsoid-Setup-0.1.16.exe","size":100,"browser_download_url":"https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.16/Crownsoid-Setup-0.1.16.exe"}]},
+          {"tag_name":"v0.1.19","draft":true,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.19","body":"- Taslak"},
+          {"tag_name":"v0.1.18","draft":false,"prerelease":false,"html_url":"https://github.com/boysplaydraw/crownsoid/releases/tag/v0.1.18","body":"- **Yeni** canlı günlük","assets":[{"name":"Crownsoid-Setup-0.1.18.exe","size":200,"browser_download_url":"https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.18/Crownsoid-Setup-0.1.18.exe"}]}
+        ]"#;
+        let win = select_release(sample, "0.1.17", "windows", "x86_64").unwrap();
+        assert_eq!(win.notes, vec!["• Yeni canlı günlük"]);
+        let log = extract_changelog(sample, 2);
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].tag, "v0.1.18");
+        assert_eq!(log[1].tag, "v0.1.16");
     }
 }

@@ -7,8 +7,8 @@ android {
         applicationId 'dev.crownsoid'
         minSdk 28
         targetSdk 35
-        versionCode 13
-        versionName '0.1.16-android.13'
+        versionCode 14
+        versionName '0.1.17-android.14'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

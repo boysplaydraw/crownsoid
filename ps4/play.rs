@@ -22,6 +22,7 @@ type PResult<T> = Result<T, String>;
 extern "C" {
     fn play_start(p: *mut Job, dec_mode: i32) -> i32;
     pub fn play_stop(end: i32);
+    fn play_clear_stop();
     pub fn play_stopping() -> i32;
     fn play_poll() -> *mut Job;
     fn play_note(s: *const u8, n: i32);
@@ -636,7 +637,7 @@ fn terminate_native(t: &Ticket) -> PResult<()> {
     let mut conn = open_control_ws(&t.host, &path)?;
     let start = now();
     let mut status_sent_at: Option<u32> = None;
-    while elapsed(start) < 16_000 {
+    while elapsed(start) < 12_000 {
         if let Some(text) = conn.ws.poll_text().map_err(String::from)? {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 match (v["type"].as_str(), v["action"].as_str()) {
@@ -646,28 +647,28 @@ fn terminate_native(t: &Ticket) -> PResult<()> {
                     }
                     (Some("settings"), Some("webrtc")) => {
                         let _ = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#);
-                        unsafe { pause_ms(400); }
                         conn.ws.send_close();
+                        unsafe { pause_ms(400); }
                         return Ok(());
                     }
                     _ => {}
                 }
             }
         }
-        if let Some(at) = status_sent_at {
-            if elapsed(at) > 4000 {
-                let _ = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#);
-                unsafe { pause_ms(400); }
-                conn.ws.send_close();
-                return Ok(());
-            }
+        let fallback_ready = status_sent_at.is_some_and(|at| elapsed(at) > 2500)
+            || (status_sent_at.is_none() && elapsed(start) > 5000);
+        if fallback_ready {
+            let _ = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#);
+            conn.ws.send_close();
+            unsafe { pause_ms(400); }
+            return Ok(());
         }
         unsafe { pause_ms(20); }
     }
     Err("Kapanış komutu iletilemedi.".into())
 }
 
-fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
+fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     let (w, h) = if s.res == 1 { (1920u32, 1080u32) } else { (1280u32, 720u32) };
     let fps = if s.fps == 1 { 30u32 } else { 60u32 };
     let mbps = (s.mbps.clamp(10, 35)) as u32;
@@ -1238,14 +1239,14 @@ fn stream_native(t: &Ticket, s: &Session) -> PResult<()> {
     })();
 
     if unsafe { play_stopping() } == 2 {
-        let _ = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#);
-        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
-        unsafe { pause_ms(300); }
+        *term_sent = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#).is_ok();
         conn.ws.send_close();
+        unsafe { pause_ms(400); }
+        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
     } else {
         let _ = conn.ws.send_text(r#"{"type":"stream","action":"page","is_visible":false}"#);
-        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
         conn.ws.send_close();
+        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
     }
     result
 }
@@ -1281,7 +1282,7 @@ fn request(path: &str, body: &str, s: Option<&Session>) -> PResult<(i32, Value)>
 
 #[derive(Clone)]
 pub enum JobKind {
-    Play(Game),
+    Play(Game, Option<Active>),
     End(Active),
 }
 pub struct Job {
@@ -1290,10 +1291,10 @@ pub struct Job {
     pub result: String,
     pub ended_ok: bool,
 }
-pub fn start(s: &Session, game: Game) -> Result<(), i32> {
+pub fn start(s: &Session, game: Game, resume_only: Option<Active>) -> Result<(), i32> {
     unsafe { media_set_input_opts(deadzone_radius(s.deadzone), s.rumble as i32); }
     let hwdec = if s.hwdec == 1 { if s.res == 1 { 2 } else { 1 } } else { 0 };
-    let p = Box::into_raw(Box::new(Job { s: s.clone(), kind: JobKind::Play(game), result: String::new(), ended_ok: false }));
+    let p = Box::into_raw(Box::new(Job { s: s.clone(), kind: JobKind::Play(game, resume_only), result: String::new(), ended_ok: false }));
     let rc = unsafe { play_start(p, hwdec) };
     if rc <= 0 {
         unsafe { drop(Box::from_raw(p)) };
@@ -1356,10 +1357,10 @@ pub unsafe extern "C" fn play_run(p: *mut Job) {
 
 impl Job {
     fn app_id(&self) -> u64 {
-        match &self.kind { JobKind::Play(g) => g.id, JobKind::End(a) => a.app }
+        match &self.kind { JobKind::Play(g, _) => g.id, JobKind::End(a) => a.app }
     }
     fn game_title(&self) -> String {
-        match &self.kind { JobKind::Play(g) => g.title.clone(), JobKind::End(a) => a.name.clone() }
+        match &self.kind { JobKind::Play(g, _) => g.title.clone(), JobKind::End(a) => a.name.clone() }
     }
     fn call(&mut self, path: &str, body: &str) -> PResult<(i32, Value)> {
         let mut r = request(path, body, Some(&self.s))?;
@@ -1392,13 +1393,16 @@ impl Job {
         let path = format!("/ws?uid={}&token={}", escape_q(&uid), escape_q(tok));
         open_control_ws("cloud.boosteroid.com:443", &path).ok()
     }
-    fn current(&mut self) -> PResult<Option<Active>> {
+    fn current_with_source(&mut self) -> PResult<(Option<Active>, bool)> {
         let mut results = Vec::new();
         for path in [ACTIVE, LIVE] {
             results.push((path, self.call(path, "")?));
         }
         let a_code = results[0].1.0;
         let l_code = results[1].1.0;
+        let from_active = a_code == 200
+            && !results[0].1.1.is_null()
+            && matches!(active(&results[0].1.1), Ok(Some(_)));
         let mut idx = 0usize;
         let found = current_raw(|_| {
             let item = &results[idx].1;
@@ -1412,25 +1416,37 @@ impl Job {
             }
         })?;
         match found {
-            Some(mut a) if a.app == 0 => {
-                let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&a.sid));
-                let (code, v) = self.call(&path, "null")?;
-                if code == 200 {
-                    let id = app_id(data(&v));
-                    if id != 0 {
-                        a.app = id;
-                    } else if let Ok(Some(det)) = active(&v) {
-                        if det.app != 0 { a.app = det.app; }
-                        if a.name.is_empty() { a.name = det.name; }
-                    }
+            Some(mut a) => {
+                // Cross-check stale /last-session/live when /active-sessions returned empty.
+                if !from_active && self.check_details_closed(&a).unwrap_or(false) {
+                    return Ok((None, false));
                 }
                 if a.app == 0 {
-                    return Err(format!("{CHECK} (A:{a_code}, L:{l_code}, D:{code})"));
+                    let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&a.sid));
+                    let (code, v) = self.call(&path, "null")?;
+                    if is_details_closed(code, &v) {
+                        return Ok((None, false));
+                    }
+                    if code == 200 {
+                        let id = app_id(data(&v));
+                        if id != 0 {
+                            a.app = id;
+                        } else if let Ok(Some(det)) = active(&v) {
+                            if det.app != 0 { a.app = det.app; }
+                            if a.name.is_empty() { a.name = det.name; }
+                        }
+                    }
+                    if a.app == 0 {
+                        return Err(format!("{CHECK} (A:{a_code}, L:{l_code}, D:{code})"));
+                    }
                 }
-                Ok(Some(a))
+                Ok((Some(a), from_active))
             }
-            other => Ok(other),
+            None => Ok((None, false)),
         }
+    }
+    fn current(&mut self) -> PResult<Option<Active>> {
+        self.current_with_source().map(|(a, _)| a)
     }
     fn remember(&mut self, a: Option<Active>) {
         self.s.last = a;
@@ -1438,22 +1454,38 @@ impl Job {
     fn check_details_closed(&mut self, old: &Active) -> PResult<bool> {
         let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&old.sid));
         let (code, v) = self.call(&path, "null")?;
-        if matches!(code, 400 | 404 | 410 | 422) { return Ok(true); }
-        if code == 200 {
-            let d = data(&v);
-            if d.is_null() || d.as_object().is_some_and(|o| o.is_empty()) { return Ok(true); }
-            let st = field(d, &["status", "sessionStatus", "state", "stage"]).to_ascii_uppercase();
-            if ended(&st) { return Ok(true); }
-        }
-        Ok(false)
+        Ok(is_details_closed(code, &v))
     }
-    fn confirm_end(&mut self, old: &Active) -> PResult<()> {
+    fn terminate_and_confirm(&mut self, old: &Active, already_sent: bool) -> PResult<()> {
+        unsafe { play_clear_stop(); }
+        let mut sent = already_sent;
+        if !sent {
+            note("Oturum sonlandırılıyor…");
+            match self.details_optional(old) {
+                Ok(None) => { self.remember(None); return Ok(()); }
+                Ok(Some(t)) => { sent = terminate_native(&t).is_ok(); }
+                Err(_) => {}
+            }
+        }
         note("Oturumun kapanması bekleniyor…");
         for attempt in 0..36 {
             if attempt > 0 { unsafe { pause_ms(1200) } }
             match self.current() {
                 Ok(None) => { self.remember(None); return Ok(()); }
-                Ok(Some(a)) if a.app == old.app && a.sid == old.sid => {}
+                Ok(Some(a)) if a.sid == old.sid => {
+                    if self.check_details_closed(old).unwrap_or(false) {
+                        self.remember(None);
+                        return Ok(());
+                    }
+                    if attempt == 5 || attempt == 14 {
+                        note("Kapanış komutu tekrar gönderiliyor…");
+                        match self.details_optional(old) {
+                            Ok(None) => { self.remember(None); return Ok(()); }
+                            Ok(Some(t)) => { let _ = terminate_native(&t); }
+                            Err(_) => {}
+                        }
+                    }
+                }
                 Ok(Some(_)) => {
                     if self.check_details_closed(old).unwrap_or(false) {
                         self.remember(None);
@@ -1470,9 +1502,10 @@ impl Job {
                 Err(e) => return Err(e),
             }
         }
+        let _ = sent;
         Err(END_ERR.into())
     }
-    fn details(&mut self, a: &Active) -> PResult<Ticket> {
+    fn details_optional(&mut self, a: &Active) -> PResult<Option<Ticket>> {
         note("[3/5] Yayın adresi alınıyor…");
         let mut t = Ticket { id: a.sid.clone(), ..Default::default() };
         let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&a.sid));
@@ -1480,9 +1513,12 @@ impl Job {
         loop {
             check()?;
             let (code, v) = self.call(&path, "null")?;
+            if is_details_closed(code, &v) {
+                return Ok(None);
+            }
             if code == 200 { t.read(&v, a.app, true, true, 8); }
             if !t.query.is_empty() { break; }
-            if code == 410 || code == 403 {
+            if code == 403 {
                 return Err(fmt_api_err("Yayın adresi alınamadı", code, &v));
             }
             if elapsed(start) > 60_000 {
@@ -1498,7 +1534,11 @@ impl Job {
             }
         }
         if t.host.is_empty() { return Err("Yayın sunucusu bulunamadı.".into()); }
-        Ok(t)
+        Ok(Some(t))
+    }
+    fn details(&mut self, a: &Active) -> PResult<Ticket> {
+        self.details_optional(a)?
+            .ok_or_else(|| String::from("Oturum artık açık değil."))
     }
     fn allocate(&mut self) -> PResult<(Active,Option<Ticket>)> {
         check()?;
@@ -1593,16 +1633,22 @@ impl Job {
             note("Açık oturum kontrol ediliyor…");
             match self.current() {
                 Ok(None) => { self.remember(None); return Ok(()); }
-                Ok(Some(a)) if a.app == old.app && a.sid == old.sid => {}
-                Ok(Some(_)) => return Err(CHANGED.into()),
+                Ok(Some(a)) if a.sid == old.sid => {}
+                Ok(Some(_)) => {
+                    if self.check_details_closed(&old).unwrap_or(false) {
+                        self.remember(None);
+                        return Ok(());
+                    }
+                    return Err(CHANGED.into());
+                }
                 Err(_) => {}
             }
-            note("Oturum sonlandırılıyor…");
-            if let Ok(t) = self.details(&old) {
-                let _ = terminate_native(&t);
-            }
-            return self.confirm_end(&old);
+            return self.terminate_and_confirm(&old, false);
         }
+        let resume_only = match &self.kind {
+            JobKind::Play(_, r) => r.clone(),
+            JobKind::End(_) => None,
+        };
         let target_app = self.app_id();
         note("[1/5] Açık oyun kontrol ediliyor…");
         let found = match self.current() {
@@ -1611,27 +1657,25 @@ impl Job {
                 wait(900)?;
                 self.current()?
             }
-            other=>other?,
+            other => other?,
         };
-        let action = decide(found.as_ref(), target_app, self.s.last.as_ref()).map_err(String::from);
+        let action = decide(found.as_ref(), target_app, resume_only.as_ref()).map_err(String::from);
         self.remember(found.clone());
         check()?;
-        let (selected,mut initial) = match action? {
+        let (selected, mut initial) = match action? {
             Action::Resume => {
                 note("Açık oyuna dönülüyor…");
-                (found.ok_or_else(|| String::from(CHECK))?,None)
+                (found.ok_or_else(|| String::from(CHECK))?, None)
             }
             Action::Switch => {
                 let old = found.ok_or_else(|| String::from(CHECK))?;
                 note("Önceki oyun kapatılıyor…");
-                let t = self.details(&old)?;
-                let check_now = self.current()?;
-                decide(check_now.as_ref(), target_app, Some(&old)).map_err(String::from)?;
-                check()?;
-                let _ = terminate_native(&t);
-                self.confirm_end(&old)?;
-                if self.current()?.is_some() { return Err(CHANGED.into()); }
-                self.allocate()?
+                self.terminate_and_confirm(&old, false)?;
+                match self.current()? {
+                    None => self.allocate()?,
+                    Some(a) if a.app == target_app => (a, None),
+                    Some(_) => return Err(CHANGED.into()),
+                }
             }
             Action::New => self.allocate()?,
         };
@@ -1646,10 +1690,11 @@ impl Job {
             }
             // A start response can already contain the signed gateway address.
             // Only consume that ticket once; retries always refresh session details.
-            let t=match initial.take(){Some(t)=>t,None=>self.details(&selected)?};
-            let result = stream_native(&t, &self.s);
+            let t = match initial.take() { Some(t) => t, None => self.details(&selected)? };
+            let mut term_sent = false;
+            let result = stream_native(&t, &self.s, &mut term_sent);
             match unsafe { play_stopping() } {
-                2 => return self.confirm_end(&selected),
+                2 => return self.terminate_and_confirm(&selected, term_sent),
                 1 => return Err(CANCEL.into()),
                 _ if i == 2 => return result,
                 _ => {}

@@ -57,7 +57,7 @@ void media_rumble(int large_motor, int small_motor) {
 
 void media_set_input_opts(int deadzone, int rumble_on) {
     if (deadzone < 4) deadzone = 4;
-    if (deadzone > 36) deadzone = 36;
+    if (deadzone > 44) deadzone = 44;
     SDL_AtomicSet(&cfg_deadzone, deadzone);
     SDL_AtomicSet(&cfg_rumble, rumble_on ? 1 : 0);
     if (!rumble_on) media_rumble(0, 0);
@@ -320,8 +320,10 @@ int play_start(void *p, int hwdec) {
 
 void play_stop(int end) {
     SDL_AtomicSet(&leave, end ? 2 : 1);
-    net_abort_active();
+    if (!end) net_abort_active();
 }
+
+void play_clear_stop(void) { SDL_AtomicSet(&leave, 0); }
 
 int play_stopping(void) { return SDL_AtomicGet(&leave); }
 
@@ -669,7 +671,7 @@ void media_input(int mode, int key, int shift) {
     }
     if (mode == 1 || mode == 2) {
         int dz = SDL_AtomicGet(&cfg_deadzone);
-        if (dz < 4 || dz > 36) dz = 14;
+        if (dz < 4 || dz > 44) dz = 14;
         next[4] = data.leftStick.x;
         next[5] = data.leftStick.y;
         next[7] = data.rightStick.x;

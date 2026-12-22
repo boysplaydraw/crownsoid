@@ -29,6 +29,7 @@ extern "C" {
     fn cover_version() -> i32;
     fn cover_set_paused(paused: i32);
     fn cover_draw(url: *const i8, x: i32, y: i32, w: i32, h: i32, radius: i32) -> i32;
+    fn ui_set_stick_nav(enabled: i32);
 }
 
 fn now() -> u32 { unsafe { ticks() } }
@@ -109,6 +110,8 @@ struct State {
     page: usize,
     more: bool,
     active: Option<Active>,
+    pending_live: Option<Active>,
+    last_active_sync: u32,
     sync_active: bool,
     qr: Option<QrCode>,
     code: String,
@@ -147,6 +150,7 @@ struct State {
     update_qr: Option<QrCode>,
     playing: bool,
     has_frame: bool,
+    stream_ending: bool,
     stream_mode: i32,
     stream_menu: bool,
     stream_menu_idx: usize,
@@ -160,6 +164,7 @@ struct State {
     combo_held: i32,
     update_status: String,
     update_info: Option<UpdateInfo>,
+    changelog: Vec<ChangelogEntry>,
     update_checked: bool,
 }
 
@@ -177,6 +182,8 @@ impl Default for State {
             page: 1,
             more: false,
             active: None,
+            pending_live: None,
+            last_active_sync: 0,
             sync_active: false,
             qr: None,
             code: String::new(),
@@ -215,6 +222,7 @@ impl Default for State {
             update_qr: None,
             playing: false,
             has_frame: false,
+            stream_ending: false,
             stream_mode: 1,
             stream_menu: false,
             stream_menu_idx: 0,
@@ -228,6 +236,16 @@ impl Default for State {
             combo_held: 0,
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
+            changelog: vec![ChangelogEntry {
+                tag: String::from("v0.1.17"),
+                lines: vec![
+                    String::from("• Canlı GitHub değişiklik günlüğü (yeni sürümde ve Hakkında ekranında)"),
+                    String::from("• PS4 oturum sonlandırma ve oyun değiştirme (GTA 4 -> başka oyun) düzeltmesi"),
+                    String::from("• Kapatma sırasında canlı 'OTURUM KAPATILIYOR' ekranı"),
+                    String::from("• Sol analog kayması koruması: menüde D-pad ve Çok Geniş (34) ölü bölge"),
+                    String::from("• Oyun içi performans paneli (OPTIONS+L1) ve sembol katmanlı klavye"),
+                ],
+            }],
             update_checked: false,
         }
     }
@@ -337,7 +355,12 @@ impl State {
             self.worker = Some((self.epoch, r));
             return;
         }
-        let (path, body, private) = route(r, self.page, &self.code, &self.session);
+        let code_arg = if r == Request::VerifyLive {
+            self.pending_live.as_ref().map(|a| a.sid.as_str()).unwrap_or("")
+        } else {
+            &self.code
+        };
+        let (path, body, private) = route(r, self.page, code_arg, &self.session);
         let s = &self.session;
         let args = [path.as_str(), if private { &s.auth } else { "" }, if private { &s.extra } else { "" }, &body];
         let Ok(c) = args.iter().map(|v| CString::new(*v)).collect::<Result<Vec<_>, _>>() else {
@@ -465,10 +488,11 @@ impl State {
             self.load(self.page + 1);
         }
     }
-    fn launch_game(&mut self, g: Game) {
+    fn launch_game(&mut self, g: Game, resume_only: Option<Active>) {
         self.invalidate();
         self.session.last = self.active.clone();
         self.has_frame = false;
+        self.stream_ending = false;
         self.stream_menu = false;
         self.stream_menu_idx = 0;
         self.stream_confirm_end = false;
@@ -478,7 +502,7 @@ impl State {
         self.stream_game_title = g.title.clone();
         self.combo_held = 0;
         unsafe { cover_set_paused(1); }
-        match play::start(&self.session, g) {
+        match play::start(&self.session, g, resume_only) {
             Ok(()) => {
                 self.playing = true;
                 self.note("[1/5] Boosteroid oturumu hazırlanıyor…");
@@ -493,6 +517,7 @@ impl State {
         let Some(a) = self.active.clone() else { return };
         self.invalidate();
         self.has_frame = false;
+        self.stream_ending = true;
         self.stream_menu = false;
         self.stream_kbd = false;
         self.stream_kbd_sym = false;
@@ -522,6 +547,7 @@ impl State {
             unsafe { cover_set_paused(0); }
             self.playing = false;
             self.has_frame = false;
+            self.stream_ending = false;
             self.stream_menu = false;
             self.stream_kbd = false;
             self.stream_kbd_sym = false;
@@ -538,7 +564,11 @@ impl State {
         if let Some(msg) = play::message() {
             self.push_diag(&msg);
             self.status = msg;
-            if !self.has_frame || self.stream_menu { self.redraw = true; }
+            if self.stream_ending || !self.has_frame || self.stream_menu { self.redraw = true; }
+        }
+        if self.stream_ending {
+            unsafe { play::media_input(0, 0, 0); }
+            return;
         }
         let combo = unsafe { pad_menu_combo() };
         if combo != 0 && combo != self.combo_held {
@@ -643,6 +673,14 @@ impl State {
             && self.queued.is_none() && self.worker.is_none() && self.sync_active
         {
             self.sync_active = false;
+            self.last_active_sync = now();
+            self.queued = Some(Request::Active);
+        }
+        if self.connected() && self.active.is_some() && self.tab < 3 && self.details.is_none()
+            && !self.blocked && !self.search_open && !self.end_confirm_lib
+            && self.queued.is_none() && self.worker.is_none() && elapsed(self.last_active_sync) >= 10_000
+        {
+            self.last_active_sync = now();
             self.queued = Some(Request::Active);
         }
         if self.connected() && self.tab < 3 && self.details.is_none() && !self.blocked
@@ -663,6 +701,10 @@ impl State {
         self.redraw = true;
         if r == Request::UpdateCheck {
             if status == 200 {
+                let parsed = parse_ps4_changelog(&v, 3);
+                if !parsed.is_empty() {
+                    self.changelog = parsed;
+                }
                 if let Some(info) = parse_ps4_update(&v, PS4_RELEASE_VER) {
                     self.update_status = format!("Yeni sürüm: {} — github.com/boysplaydraw/crownsoid/releases", info.tag);
                     self.update_qr = qr_url(&info.url);
@@ -670,7 +712,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.17)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.19)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -721,10 +763,37 @@ impl State {
             self.queued = Some(Request::Renew);
             return;
         }
-        if matches!(r, Request::Active | Request::Live) {
+        if matches!(r, Request::Active | Request::Live | Request::VerifyLive) {
+            if r == Request::VerifyLive {
+                let candidate = self.pending_live.take();
+                if cloud::is_details_closed(status, &v) {
+                    self.active = None;
+                    if self.session.last.take().is_some() { self.saved = save(Some(&self.session)); }
+                    return;
+                }
+                if status == 200 {
+                    if let Some(mut a) = candidate {
+                        let id = cloud::app_id(data(&v));
+                        if id != 0 { a.app = id; }
+                        if a.app != 0 {
+                            self.active = Some(a.clone());
+                            if self.session.last.as_ref() != Some(&a) {
+                                self.session.last = Some(a);
+                                self.saved = save(Some(&self.session));
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             if status == 200 {
                 match active(&v) {
                     Ok(Some(a)) => {
+                        if r == Request::Live {
+                            self.pending_live = Some(a);
+                            self.queued = Some(Request::VerifyLive);
+                            return;
+                        }
                         self.active = Some(a.clone());
                         if self.session.last.as_ref() != Some(&a) {
                             self.session.last = Some(a);
@@ -740,7 +809,7 @@ impl State {
                     }
                     Err(_) => { return; }
                 }
-            } else if matches!(status, 204 | 404) {
+            } else if matches!(status, 204 | 400 | 403 | 404) {
                 if r == Request::Active { self.queued = Some(Request::Live); return; }
                 self.active = None;
                 if self.session.last.take().is_some() { self.saved = save(Some(&self.session)); }
@@ -798,7 +867,7 @@ impl State {
                     self.note("Ayrıntılar alınamadı.");
                 }
             }
-            Request::Active | Request::Live | Request::UpdateCheck | Request::Gateways | Request::PingTest => {}
+            Request::Active | Request::Live | Request::VerifyLive | Request::UpdateCheck | Request::Gateways | Request::PingTest => {}
         }
     }
     fn kbd_row_len(&self) -> usize {
@@ -922,6 +991,7 @@ impl State {
     }
     fn stream_key(&mut self, k: i32) -> bool {
         if k == 100 { unsafe { play::play_stop(0); } return false; }
+        if self.stream_ending { return true; }
         if k == 200 {
             self.stream_menu = !self.stream_menu;
             self.stream_kbd = false;
@@ -945,6 +1015,9 @@ impl State {
                 if k == 0 {
                     self.stream_confirm_end = false;
                     self.stream_menu = false;
+                    self.has_frame = false;
+                    self.stream_ending = true;
+                    self.note("Oturum sonlandırılıyor…");
                     unsafe { play::play_stop(1); }
                 } else if k == 1 {
                     self.stream_confirm_end = false;
@@ -984,7 +1057,13 @@ impl State {
                         play::redraw_stream(self.session.hud as i32);
                         play::toast("Oyuna Esc gönderildi");
                     }
-                    5 => { self.stream_menu = false; unsafe { play::play_stop(0); } }
+                    5 => {
+                        self.stream_menu = false;
+                        self.has_frame = false;
+                        self.stream_ending = true;
+                        self.note("Yayından ayrılınıyor…");
+                        unsafe { play::play_stop(0); }
+                    }
                     6 => { self.stream_confirm_end = true; }
                     _ => {}
                 },
@@ -992,7 +1071,7 @@ impl State {
             }
             return true;
         }
-        if !self.has_frame && k == 1 {
+        if !self.has_frame && !self.stream_ending && k == 1 {
             unsafe { play::play_stop(0); }
             self.note("Bağlantı iptal ediliyor…");
             self.redraw = true;
@@ -1029,7 +1108,7 @@ impl State {
         }
         if let Some(g) = self.details.clone() {
             match k {
-                0 => self.launch_game(g),
+                0 => self.launch_game(g, None),
                 3 => {
                     let added = toggle_favorite(&mut self.session.favorites, g.id);
                     self.saved = save(Some(&self.session));
@@ -1086,7 +1165,7 @@ impl State {
                 }
             }
             14 if self.tab == 3 => {
-                let count = match self.settings_tab { 0 => 6, 1 => 6, 2 => 0, _ => 1 };
+                let count = match self.settings_tab { 0 => 6, 1 => 7, 2 => 0, _ => 1 };
                 if self.settings_bar {
                     if count > 0 {
                         self.settings_bar = false;
@@ -1163,32 +1242,42 @@ impl State {
                     }
                     1 => {
                         self.session.deadzone = if k == 15 {
-                            (self.session.deadzone + 2) % 3
+                            (self.session.deadzone + 3) % 4
                         } else {
-                            (self.session.deadzone + 1) % 3
+                            (self.session.deadzone + 1) % 4
                         };
                         play::set_input_opts(self.session.deadzone, self.session.rumble);
                         self.saved = save(Some(&self.session));
                         self.note(&format!("Analog ölü bölge: {}", deadzone_name(self.session.deadzone)));
                     }
                     2 => {
+                        self.session.ui_stick = if self.session.ui_stick == 0 { 1 } else { 0 };
+                        unsafe { ui_set_stick_nav(self.session.ui_stick as i32); }
+                        self.saved = save(Some(&self.session));
+                        self.note(if self.session.ui_stick != 0 {
+                            "Menüde sol analog: Açık"
+                        } else {
+                            "Menüde sol analog: Kapalı (Yalnızca D-pad)"
+                        });
+                    }
+                    3 => {
                         self.session.rumble = if self.session.rumble == 0 { 1 } else { 0 };
                         play::set_input_opts(self.session.deadzone, self.session.rumble);
                         self.saved = save(Some(&self.session));
                         self.note(if self.session.rumble != 0 { "DualShock 4 titreşim: Açık" } else { "DualShock 4 titreşim: Kapalı" });
                     }
-                    3 => {
+                    4 => {
                         self.session.auto_update = if self.session.auto_update == 0 { 1 } else { 0 };
                         self.saved = save(Some(&self.session));
                         self.note(if self.session.auto_update != 0 { "Otomatik güncelleme: Açık" } else { "Otomatik güncelleme: Kapalı" });
                     }
-                    4 => {
+                    5 => {
                         self.session.diag_log = if self.session.diag_log == 0 { 1 } else { 0 };
                         if self.session.diag_log == 0 { self.diag_lines.clear(); }
                         self.saved = save(Some(&self.session));
                         self.note(if self.session.diag_log != 0 { "Tanılama günlüğü: Açık" } else { "Tanılama günlüğü: Kapalı" });
                     }
-                    5 if k == 0 => {
+                    6 if k == 0 => {
                         if !self.reset_confirm {
                             self.reset_confirm = true;
                             self.note("Tüm tercihleri sıfırlamak için tekrar Çarpı tuşuna bas.");
@@ -1201,9 +1290,11 @@ impl State {
                             self.session.hud = 0;
                             self.session.kb_lang = 0;
                             self.session.deadzone = 1;
+                            self.session.ui_stick = 1;
                             self.session.rumble = 1;
                             self.session.diag_log = 1;
                             self.session.auto_update = 1;
+                            unsafe { ui_set_stick_nav(1); }
                             play::set_input_opts(self.session.deadzone, self.session.rumble);
                             self.saved = save(Some(&self.session));
                             self.note("Ayarlar varsayılan değerlere sıfırlandı.");
@@ -1230,7 +1321,7 @@ impl State {
             11 if self.tab < 3 => { self.open_picker(1); }
             18 if self.tab < 3 => {
                 if let Some(a) = self.active.clone() {
-                    self.launch_game(Game { id: a.app, title: a.name, store: String::new(), description: String::new(), cover: String::new() });
+                    self.launch_game(Game { id: a.app, title: a.name.clone(), store: String::new(), description: String::new(), cover: String::new() }, Some(a));
                 }
             }
             19 if self.tab < 3 => {
@@ -1689,70 +1780,84 @@ impl State {
             }
             1 => {
                 let sw_x = row_x + row_w - 98;
+                let rh = 78;
+                let rg = 12;
                 // Row 0: Performans göstergesi
                 let y0 = 204;
                 let s0 = !self.settings_bar && self.setting_idx == 0;
-                rbox(row_x, y0, row_w, row_h, 14, if s0 { CARD_HI } else { CARD }, 255);
-                rborder(row_x, y0, row_w, row_h, 14, if s0 { MINT } else { BORDER }, 255);
-                text(row_x + 30, y0 + 17, 25, true, 600, FG, "Performans göstergesi");
-                text(row_x + 30, y0 + 50, 18, false, 900, MUTED, "Kapalı, ayrıntılı kart veya tek satırlık üst çubuk");
-                text_right(row_x + row_w - 58, y0 + 30, 24, true, if s0 || self.session.hud != 0 { MINT } else { FG }, hud_name(self.session.hud));
-                text_right(row_x + row_w - 28, y0 + 30, 24, true, if s0 { MINT } else { MUTED }, "›");
+                rbox(row_x, y0, row_w, rh, 14, if s0 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y0, row_w, rh, 14, if s0 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y0 + 13, 24, true, 600, FG, "Performans göstergesi");
+                text(row_x + 30, y0 + 44, 17, false, 900, MUTED, "Kapalı, ayrıntılı kart veya tek satırlık üst çubuk");
+                text_right(row_x + row_w - 58, y0 + 25, 23, true, if s0 || self.session.hud != 0 { MINT } else { FG }, hud_name(self.session.hud));
+                text_right(row_x + row_w - 28, y0 + 25, 23, true, if s0 { MINT } else { MUTED }, "›");
 
                 // Row 1: Analog ölü bölge
-                let y1 = y0 + row_h + gap;
+                let y1 = y0 + rh + rg;
                 let s1 = !self.settings_bar && self.setting_idx == 1;
-                rbox(row_x, y1, row_w, row_h, 14, if s1 { CARD_HI } else { CARD }, 255);
-                rborder(row_x, y1, row_w, row_h, 14, if s1 { MINT } else { BORDER }, 255);
-                text(row_x + 30, y1 + 17, 25, true, 600, FG, "Analog ölü bölge (deadzone)");
-                text(row_x + 30, y1 + 50, 18, false, 900, MUTED, "DualShock 4 sol/sağ çubuk drift önleme eşiği");
-                text_right(row_x + row_w - 58, y1 + 30, 24, true, if s1 { MINT } else { FG }, deadzone_name(self.session.deadzone));
-                text_right(row_x + row_w - 28, y1 + 30, 24, true, if s1 { MINT } else { MUTED }, "›");
+                rbox(row_x, y1, row_w, rh, 14, if s1 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y1, row_w, rh, 14, if s1 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y1 + 13, 24, true, 600, FG, "Analog ölü bölge (deadzone)");
+                text(row_x + 30, y1 + 44, 17, false, 900, MUTED, "DualShock 4 sol/sağ çubuk drift önleme eşiği (Çok Geniş dahil)");
+                text_right(row_x + row_w - 58, y1 + 25, 23, true, if s1 { MINT } else { FG }, deadzone_name(self.session.deadzone));
+                text_right(row_x + row_w - 28, y1 + 25, 23, true, if s1 { MINT } else { MUTED }, "›");
 
-                // Row 2: DualShock 4 titreşim
-                let y2 = y1 + row_h + gap;
+                // Row 2: Menüde sol analog
+                let y2 = y1 + rh + rg;
                 let s2 = !self.settings_bar && self.setting_idx == 2;
-                let rumble_on = self.session.rumble != 0;
-                rbox(row_x, y2, row_w, row_h, 14, if s2 { CARD_HI } else { CARD }, 255);
-                rborder(row_x, y2, row_w, row_h, 14, if s2 { MINT } else { BORDER }, 255);
-                text(row_x + 30, y2 + 17, 25, true, 600, FG, "DualShock 4 titreşim");
-                text(row_x + 30, y2 + 50, 18, false, 900, MUTED, "Oyun içi titreşim (rumble) komutlarını motora iletir");
-                text_right(row_x + row_w - 116, y2 + 30, 22, true, if rumble_on { MINT } else { DIM }, if rumble_on { "Açık" } else { "Kapalı" });
-                rbox(sw_x, y2 + 26, 66, 36, 18, if rumble_on { MINT } else { 0x243448 }, 255);
-                dot(if rumble_on { sw_x + 48 } else { sw_x + 18 }, y2 + 44, 13, if rumble_on { DARK_INK } else { DIM });
+                let stick_on = self.session.ui_stick != 0;
+                rbox(row_x, y2, row_w, rh, 14, if s2 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y2, row_w, rh, 14, if s2 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y2 + 13, 24, true, 600, FG, "Menüde sol analog");
+                text(row_x + 30, y2 + 44, 17, false, 900, MUTED, "Kapalıyken menüler yalnızca D-pad ile kontrol edilir (drift koruması)");
+                text_right(row_x + row_w - 116, y2 + 25, 21, true, if stick_on { MINT } else { DIM }, if stick_on { "Açık" } else { "Kapalı" });
+                rbox(sw_x, y2 + 21, 66, 36, 18, if stick_on { MINT } else { 0x243448 }, 255);
+                dot(if stick_on { sw_x + 48 } else { sw_x + 18 }, y2 + 39, 13, if stick_on { DARK_INK } else { DIM });
 
-                // Row 3: Otomatik güncelleme denetimi
-                let y3 = y2 + row_h + gap;
+                // Row 3: DualShock 4 titreşim
+                let y3 = y2 + rh + rg;
                 let s3 = !self.settings_bar && self.setting_idx == 3;
-                let upd_on = self.session.auto_update != 0;
-                rbox(row_x, y3, row_w, row_h, 14, if s3 { CARD_HI } else { CARD }, 255);
-                rborder(row_x, y3, row_w, row_h, 14, if s3 { MINT } else { BORDER }, 255);
-                text(row_x + 30, y3 + 17, 25, true, 600, FG, "Otomatik güncelleme denetimi");
-                text(row_x + 30, y3 + 50, 18, false, 900, MUTED, "Açılışta GitHub üzerinden yeni PS4 sürümü kontrol edilir");
-                text_right(row_x + row_w - 116, y3 + 30, 22, true, if upd_on { MINT } else { DIM }, if upd_on { "Açık" } else { "Kapalı" });
-                rbox(sw_x, y3 + 26, 66, 36, 18, if upd_on { MINT } else { 0x243448 }, 255);
-                dot(if upd_on { sw_x + 48 } else { sw_x + 18 }, y3 + 44, 13, if upd_on { DARK_INK } else { DIM });
+                let rumble_on = self.session.rumble != 0;
+                rbox(row_x, y3, row_w, rh, 14, if s3 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y3, row_w, rh, 14, if s3 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y3 + 13, 24, true, 600, FG, "DualShock 4 titreşim");
+                text(row_x + 30, y3 + 44, 17, false, 900, MUTED, "Oyun içi titreşim (rumble) komutlarını motora iletir");
+                text_right(row_x + row_w - 116, y3 + 25, 21, true, if rumble_on { MINT } else { DIM }, if rumble_on { "Açık" } else { "Kapalı" });
+                rbox(sw_x, y3 + 21, 66, 36, 18, if rumble_on { MINT } else { 0x243448 }, 255);
+                dot(if rumble_on { sw_x + 48 } else { sw_x + 18 }, y3 + 39, 13, if rumble_on { DARK_INK } else { DIM });
 
-                // Row 4: Tanılama günlüğü
-                let y4 = y3 + row_h + gap;
+                // Row 4: Otomatik güncelleme denetimi
+                let y4 = y3 + rh + rg;
                 let s4 = !self.settings_bar && self.setting_idx == 4;
-                let diag_on = self.session.diag_log != 0;
-                rbox(row_x, y4, row_w, row_h, 14, if s4 { CARD_HI } else { CARD }, 255);
-                rborder(row_x, y4, row_w, row_h, 14, if s4 { MINT } else { BORDER }, 255);
-                text(row_x + 30, y4 + 17, 25, true, 600, FG, "Tanılama günlüğü (maskelenmiş)");
-                text(row_x + 30, y4 + 50, 18, false, 900, MUTED, "Son olayları bellekte tutar; anahtar ve oturum kimliği kaydedilmez");
-                text_right(row_x + row_w - 116, y4 + 30, 22, true, if diag_on { MINT } else { DIM }, if diag_on { "Açık" } else { "Kapalı" });
-                rbox(sw_x, y4 + 26, 66, 36, 18, if diag_on { MINT } else { 0x243448 }, 255);
-                dot(if diag_on { sw_x + 48 } else { sw_x + 18 }, y4 + 44, 13, if diag_on { DARK_INK } else { DIM });
+                let upd_on = self.session.auto_update != 0;
+                rbox(row_x, y4, row_w, rh, 14, if s4 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y4, row_w, rh, 14, if s4 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y4 + 13, 24, true, 600, FG, "Otomatik güncelleme denetimi");
+                text(row_x + 30, y4 + 44, 17, false, 900, MUTED, "Açılışta GitHub üzerinden yeni PS4 sürümü kontrol edilir");
+                text_right(row_x + row_w - 116, y4 + 25, 21, true, if upd_on { MINT } else { DIM }, if upd_on { "Açık" } else { "Kapalı" });
+                rbox(sw_x, y4 + 21, 66, 36, 18, if upd_on { MINT } else { 0x243448 }, 255);
+                dot(if upd_on { sw_x + 48 } else { sw_x + 18 }, y4 + 39, 13, if upd_on { DARK_INK } else { DIM });
 
-                // Row 5: Ayarları sıfırla
-                let y5 = y4 + row_h + gap;
+                // Row 5: Tanılama günlüğü
+                let y5 = y4 + rh + rg;
                 let s5 = !self.settings_bar && self.setting_idx == 5;
-                rbox(row_x, y5, row_w, row_h, 14, if s5 { 0x4b2228 } else { DANGER_BG }, 255);
-                rborder(row_x, y5, row_w, row_h, 14, if s5 { DANGER_FG } else { 0x5c2a30 }, 255);
-                text(row_x + 30, y5 + 17, 25, true, 600, DANGER_FG, if self.reset_confirm { "Sıfırlamayı onayla (Çarpı)" } else { "Ayarları sıfırla" });
-                text(row_x + 30, y5 + 50, 18, false, 900, DIM, "Yayın ve kontrol tercihlerini varsayılana döndürür (oturum ve favoriler korunur)");
-                text_right(row_x + row_w - 28, y5 + 30, 24, true, DANGER_FG, "›");
+                let diag_on = self.session.diag_log != 0;
+                rbox(row_x, y5, row_w, rh, 14, if s5 { CARD_HI } else { CARD }, 255);
+                rborder(row_x, y5, row_w, rh, 14, if s5 { MINT } else { BORDER }, 255);
+                text(row_x + 30, y5 + 13, 24, true, 600, FG, "Tanılama günlüğü (maskelenmiş)");
+                text(row_x + 30, y5 + 44, 17, false, 900, MUTED, "Son olayları bellekte tutar; anahtar ve oturum kimliği kaydedilmez");
+                text_right(row_x + row_w - 116, y5 + 25, 21, true, if diag_on { MINT } else { DIM }, if diag_on { "Açık" } else { "Kapalı" });
+                rbox(sw_x, y5 + 21, 66, 36, 18, if diag_on { MINT } else { 0x243448 }, 255);
+                dot(if diag_on { sw_x + 48 } else { sw_x + 18 }, y5 + 39, 13, if diag_on { DARK_INK } else { DIM });
+
+                // Row 6: Ayarları sıfırla
+                let y6 = y5 + rh + rg;
+                let s6 = !self.settings_bar && self.setting_idx == 6;
+                rbox(row_x, y6, row_w, rh, 14, if s6 { 0x4b2228 } else { DANGER_BG }, 255);
+                rborder(row_x, y6, row_w, rh, 14, if s6 { DANGER_FG } else { 0x5c2a30 }, 255);
+                text(row_x + 30, y6 + 13, 24, true, 600, DANGER_FG, if self.reset_confirm { "Sıfırlamayı onayla (Çarpı)" } else { "Ayarları sıfırla" });
+                text(row_x + 30, y6 + 44, 17, false, 900, DIM, "Yayın ve kontrol tercihlerini varsayılana döndürür (oturum ve favoriler korunur)");
+                text_right(row_x + row_w - 28, y6 + 25, 23, true, DANGER_FG, "›");
             }
             2 => {
                 // Bug report: diagnostics card + GitHub Issues QR code
@@ -1763,7 +1868,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.17)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.19)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -1796,7 +1901,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.17"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.19"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -1810,13 +1915,47 @@ impl State {
                 text_right(row_x + row_w - 64, y1 + 42, 24, true, if s0 || has_upd { MINT } else { FG }, "Denetle");
                 text_right(row_x + row_w - 30, y1 + 42, 26, true, if s0 { MINT } else { MUTED }, "›");
 
-                if let Some(q) = &self.update_qr {
-                    rbox(row_x, 578, row_w, 318, 18, CARD, 255);
-                    rborder(row_x, 578, row_w, 318, 18, MINT, 200);
-                    text(row_x + 40, 622, 28, true, 880, MINT, "Yeni PS4 sürümü indirmeye hazır");
-                    text(row_x + 40, 672, 22, false, 880, FG, "Sağdaki QR kodunu telefonunla tarayarak GitHub sürüm sayfasından .pkg dosyasını indirebilirsin.");
-                    text(row_x + 40, 728, 19, false, 880, MUTED, "Kurulum: PS4 Debug Settings / Package Installer");
+                let has_qr = self.update_qr.is_some() && self.update_info.is_some();
+                rbox(row_x, 578, row_w, 318, 18, CARD, 255);
+                rborder(row_x, 578, row_w, 318, 18, if has_qr { MINT } else { BORDER }, if has_qr { 200 } else { 255 });
+                if let (Some(q), Some(info)) = (&self.update_qr, &self.update_info) {
+                    let max_w = row_w - 356;
+                    text(row_x + 38, 602, 26, true, max_w, MINT, &format!("Yeni sürümde değişenler ({})", info.tag));
+                    let mut ly = 646;
+                    if info.notes.is_empty() {
+                        text(row_x + 38, ly, 21, false, max_w, FG, "Sağdaki QR kodunu telefonunla tarayarak GitHub sürüm sayfasından .pkg dosyasını indirebilirsin.");
+                    } else {
+                        for line in info.notes.iter().take(5) {
+                            text(row_x + 38, ly, 19, false, max_w, FG, line);
+                            ly += 36;
+                        }
+                    }
+                    text(row_x + 38, 846, 17, false, max_w, MUTED, "Kurulum: PS4 Package Installer (mevcut ayarların ve oturumun korunur)");
                     self.draw_qr_box(q, row_x + row_w - 310, 600, 240, "Sürüm sayfasını aç");
+                } else {
+                    text(row_x + 38, 602, 26, true, 900, FG, "Değişiklik Günlüğü");
+                    if let Some(entry) = self.changelog.first() {
+                        text_right(row_x + row_w - 38, 606, 20, true, MINT, &entry.tag);
+                        let mut ly = 648;
+                        for line in entry.lines.iter().take(6) {
+                            text(row_x + 38, ly, 19, false, row_w - 76, DIM, line);
+                            ly += 36;
+                        }
+                        if entry.lines.len() <= 3 {
+                            if let Some(prev) = self.changelog.get(1) {
+                                ly += 10;
+                                text(row_x + 38, ly, 19, true, 400, MINT, &prev.tag);
+                                ly += 32;
+                                for line in prev.lines.iter().take(2) {
+                                    if ly > 856 { break; }
+                                    text(row_x + 38, ly, 18, false, row_w - 76, MUTED, line);
+                                    ly += 32;
+                                }
+                            }
+                        }
+                    } else {
+                        text(row_x + 38, 650, 20, false, row_w - 76, MUTED, "Değişiklik günlüğü almak için yukarıdan Denetle seçeneğine bas.");
+                    }
                 }
             }
         }
@@ -2167,7 +2306,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.17");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.19");
     }
 
     fn draw(&self) {
@@ -2185,8 +2324,12 @@ impl State {
                 rborder(cx, cy, cw, 310, 22, BORDER, 255);
 
                 let step = parse_step(&self.status);
-                text_center(960, cy + 54, 22, true, MINT, "BOOSTEROID YEREL WEBRTC");
-                let msg = if self.status.is_empty() { "Bağlanıyor…" } else { &self.status };
+                text_center(960, cy + 54, 22, true, MINT, if self.stream_ending { "OTURUM KAPATILIYOR" } else { "BOOSTEROID YEREL WEBRTC" });
+                let msg = if self.status.is_empty() {
+                    if self.stream_ending { "Oturum kapatılıyor…" } else { "Bağlanıyor…" }
+                } else {
+                    &self.status
+                };
                 text_center(960, cy + 112, 34, true, FG, msg);
 
                 // Stepped 5-stage progress bar
@@ -2196,12 +2339,14 @@ impl State {
                 let seg_w = (bw - seg_gap * 4) / 5;
                 for i in 0..5 {
                     let sx = bx + i * (seg_w + seg_gap);
-                    rbox(sx, cy + 206, seg_w, 12, 6, if (i as usize) < step { MINT } else { 0x1c2b3d }, 255);
+                    rbox(sx, cy + 206, seg_w, 12, 6, if !self.stream_ending && (i as usize) < step { MINT } else { 0x1c2b3d }, 255);
                 }
-                text_center(960, cy + 244, 20, false, MUTED, "PS4 üzerinden doğrudan bağlanılıyor");
+                text_center(960, cy + 244, 20, false, MUTED, if self.stream_ending { "Lütfen bekleyin, kapanış doğrulanıyor…" } else { "PS4 üzerinden doğrudan bağlanılıyor" });
 
-                key_hint(96, 988, "Daire", "İptal et");
-                key_hint(310, 988, "OPTIONS (basılı)", "Oturum Menüsü");
+                if !self.stream_ending {
+                    key_hint(96, 988, "Daire", "İptal et");
+                    key_hint(310, 988, "OPTIONS (basılı)", "Oturum Menüsü");
+                }
                 unsafe { present() }
                 return;
             }
@@ -2367,16 +2512,19 @@ pub extern "C" fn crown_main() -> i32 {
     let mut app = State::default();
     match restore() {
         Ok(Some(s)) => {
+            unsafe { ui_set_stick_nav(s.ui_stick as i32); }
             play::set_input_opts(s.deadzone, s.rumble);
             app.session = s;
             app.saved = true;
             app.change(0);
         }
         Ok(None) => {
+            unsafe { ui_set_stick_nav(app.session.ui_stick as i32); }
             play::set_input_opts(app.session.deadzone, app.session.rumble);
             app.pair();
         }
         Err(code) => {
+            unsafe { ui_set_stick_nav(app.session.ui_stick as i32); }
             play::set_input_opts(app.session.deadzone, app.session.rumble);
             app.restore_error = Some(code);
             app.redraw = true;

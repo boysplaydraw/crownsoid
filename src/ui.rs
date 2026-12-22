@@ -764,14 +764,46 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     MUTED,
                 );
             }
+            bordered(Rect(292., 554., 776., 94.), 10., CARD, BORDER, 1.);
+            let fallback = [
+                "• Canlı GitHub değişiklik günlüğü (yeni sürüm ve Hakkında ekranında)".to_owned(),
+                "• PS4 v01.19 oturum sonlandırma, oyun değiştirme ve drift koruması".to_owned(),
+                "• Oyun içi 3 kademeli performans paneli (F3 / Start+L1) ve fare modu".to_owned(),
+            ];
+            let (title, is_new, lines): (String, bool, &[String]) =
+                if let Some(info) = a.updater.available().filter(|i| !i.notes.is_empty()) {
+                    (
+                        format!("Yeni sürümde değişenler ({})", info.tag),
+                        true,
+                        &info.notes,
+                    )
+                } else if let Some(entry) = a.updater.changelog.first() {
+                    (
+                        format!("Değişiklik Günlüğü ({})", entry.tag),
+                        false,
+                        &entry.lines,
+                    )
+                } else {
+                    ("Değişiklik Günlüğü (v0.1.17)".to_owned(), false, &fallback)
+                };
             label(
-                t.regular,
-                "v0.1.15: Sırala/Filtre, Favoriler, HDR, Klavye dili, Tek satır HUD, Ölü bölge, Start+R3 fare, F12 görüntü.",
-                294.,
-                554.,
-                13.,
-                MUTED,
+                t.bold,
+                &fit(t.bold, &title, 14.5, 740.),
+                310.,
+                562.,
+                14.5,
+                if is_new { MINT } else { WHITE },
             );
+            for (i, line_txt) in lines.iter().take(3).enumerate() {
+                label(
+                    t.regular,
+                    &fit(t.regular, line_txt, 13.5, 740.),
+                    310.,
+                    584. + i as f32 * 19.,
+                    13.5,
+                    SUB,
+                );
+            }
         }
     }
 }

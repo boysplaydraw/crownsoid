@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.17" date="2026-12-22">
+      <description>
+        <p>Live in-app GitHub Release changelog across PS4, Android, and Windows/Linux, repository CHANGELOG.md, and PS4 session termination, game switching, and stick-drift fixes.</p>
+        <p xml:lang="tr">PS4, Android ve Windows/Linux genelinde uygulama içi canlı GitHub Değişiklik Günlüğü, depo CHANGELOG.md ve PS4 oturum sonlandırma, oyun değiştirme ve sol analog kayması düzeltmeleri.</p>
+      </description>
+    </release>
     <release version="0.1.16" date="2026-12-21">
       <description>
         <p>Live in-game performance HUD toggle (Off / Detailed / Single-line), enhanced virtual keyboard with symbol layer and 40 ms key hold, smoother Gamepad Mouse mode (L3+R3, scroll, L2/R2 clicks), and PS4 cover artwork.</p>

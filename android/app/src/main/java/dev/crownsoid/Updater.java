@@ -24,9 +24,12 @@ final class Updater {
         .build();
 
     static final class ReleaseInfo {
-        final String tag, name, htmlUrl, assetName, downloadUrl, sha256;
+        final String tag, name, htmlUrl, assetName, downloadUrl, sha256, notes;
         final long size;
         ReleaseInfo(String tag, String name, String htmlUrl, String assetName, String downloadUrl, String sha256, long size) {
+            this(tag, name, htmlUrl, assetName, downloadUrl, sha256, size, "");
+        }
+        ReleaseInfo(String tag, String name, String htmlUrl, String assetName, String downloadUrl, String sha256, long size, String notes) {
             this.tag = tag;
             this.name = name;
             this.htmlUrl = htmlUrl;
@@ -34,7 +37,111 @@ final class Updater {
             this.downloadUrl = downloadUrl;
             this.sha256 = sha256;
             this.size = size;
+            this.notes = notes == null ? "" : notes;
         }
+    }
+
+    static final class ReleaseNotes {
+        final String tag, notes;
+        ReleaseNotes(String tag, String notes) {
+            this.tag = tag;
+            this.notes = notes;
+        }
+    }
+
+    static final class CheckResult {
+        final ReleaseInfo available;
+        final List<ReleaseNotes> changelog;
+        CheckResult(ReleaseInfo available, List<ReleaseNotes> changelog) {
+            this.available = available;
+            this.changelog = changelog == null ? Collections.emptyList() : changelog;
+        }
+    }
+
+    private static String stripMarkdownLinks(String s) {
+        StringBuilder out = new StringBuilder(s.length());
+        int pos = 0;
+        while (pos < s.length()) {
+            int open = s.indexOf('[', pos);
+            if (open < 0) {
+                out.append(s, pos, s.length());
+                break;
+            }
+            out.append(s, pos, open);
+            int mid = s.indexOf("](", open + 1);
+            if (mid < 0) {
+                out.append('[');
+                pos = open + 1;
+                continue;
+            }
+            int close = s.indexOf(')', mid + 2);
+            if (close < 0) {
+                out.append('[');
+                pos = open + 1;
+                continue;
+            }
+            out.append(s, open + 1, mid);
+            pos = close + 1;
+        }
+        return out.toString();
+    }
+
+    static String formatReleaseNotes(String body, int maxLines) {
+        if (body == null || body.isEmpty() || maxLines <= 0) return "";
+        StringBuilder sb = new StringBuilder();
+        boolean inFence = false;
+        int count = 0;
+        for (String raw : body.split("\\r?\\n")) {
+            if (count >= maxLines) break;
+            String t = raw.trim();
+            if (t.startsWith("```")) { inFence = !inFence; continue; }
+            if (inFence || t.isEmpty() || t.startsWith("<!--")) continue;
+            if (t.length() >= 3 && t.matches("[-*_]+")) continue;
+            boolean isHeading = false;
+            while (t.startsWith("#")) { isHeading = true; t = t.substring(1).trim(); }
+            if (isHeading && t.isEmpty()) continue;
+            boolean bullet = false;
+            for (String prefix : new String[]{"- ", "* ", "+ ", "• "}) {
+                if (t.startsWith(prefix)) { t = t.substring(prefix.length()).trim(); bullet = true; break; }
+            }
+            t = stripMarkdownLinks(t).replace("**", "").replace("__", "").replace("`", "").trim();
+            if (t.isEmpty()) continue;
+            String line = (bullet || !isHeading) ? "• " + t : t;
+            if (line.length() > 140) line = line.substring(0, 137) + "...";
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+            count++;
+        }
+        return sb.toString();
+    }
+
+    static List<ReleaseNotes> extractChangelog(JSONArray releases, int maxReleases) {
+        if (releases == null || maxReleases <= 0) return Collections.emptyList();
+        List<Object[]> entries = new ArrayList<>();
+        for (int i = 0; i < releases.length(); i++) {
+            JSONObject entry = releases.optJSONObject(i);
+            if (entry == null) continue;
+            if (entry.optBoolean("draft", false) || entry.optBoolean("prerelease", false)) continue;
+            String tag = entry.optString("tag_name", "").trim();
+            int[] ver = parseVersion(tag);
+            if (ver == null) continue;
+            String notes = formatReleaseNotes(entry.optString("body", ""), 8);
+            if (notes.isEmpty()) continue;
+            entries.add(new Object[]{ver, new ReleaseNotes(tag, notes)});
+        }
+        entries.sort((a, b) -> {
+            int[] va = (int[]) a[0];
+            int[] vb = (int[]) b[0];
+            for (int k = 0; k < 4; k++) {
+                if (vb[k] != va[k]) return Integer.compare(vb[k], va[k]);
+            }
+            return 0;
+        });
+        List<ReleaseNotes> out = new ArrayList<>();
+        for (int i = 0; i < Math.min(maxReleases, entries.size()); i++) {
+            out.add((ReleaseNotes) entries.get(i)[1]);
+        }
+        return out;
     }
 
     static int[] parseVersion(String raw) {
@@ -158,14 +265,15 @@ final class Updater {
             if (better) {
                 bestVer = ver;
                 String rName = entry.optString("name", tag).trim();
+                String notes = formatReleaseNotes(entry.optString("body", ""), 8);
                 best = new ReleaseInfo(tag, rName.isEmpty() ? tag : rName, htmlUrl,
-                    chosen.optString("name", "Android.apk").trim(), chosenUrl, sha, chosen.optLong("size", 0));
+                    chosen.optString("name", "Android.apk").trim(), chosenUrl, sha, chosen.optLong("size", 0), notes);
             }
         }
         return best;
     }
 
-    static ReleaseInfo check(String currentVersion) throws Exception {
+    static CheckResult checkWithChangelog(String currentVersion) throws Exception {
         Request req = new Request.Builder()
             .url(RELEASES_API)
             .header("Accept", "application/vnd.github+json")
@@ -177,8 +285,13 @@ final class Updater {
             }
             String body = resp.peekBody(MAX_JSON_BYTES + 1).string();
             if (body.length() > MAX_JSON_BYTES) throw new IOException("GitHub yanıtı çok büyük");
-            return selectRelease(new JSONArray(body), currentVersion);
+            JSONArray arr = new JSONArray(body);
+            return new CheckResult(selectRelease(arr, currentVersion), extractChangelog(arr, 3));
         }
+    }
+
+    static ReleaseInfo check(String currentVersion) throws Exception {
+        return checkWithChangelog(currentVersion).available;
     }
 
     static File download(Context context, ReleaseInfo info, String currentVersion, IntConsumer onProgress) throws Exception {

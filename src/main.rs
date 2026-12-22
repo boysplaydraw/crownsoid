@@ -20,7 +20,7 @@ mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.16";
+const VERSION: &str = "0.1.17";
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;
@@ -2059,6 +2059,7 @@ fn reachable() {
         download_url: "https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Crownsoid-Setup-0.1.14.exe".into(),
         sha256: None,
         size: 1000,
+        notes: Vec::new(),
     };
     for has_update in [false, true] {
         for page in 0..TABS.len() {
@@ -2111,6 +2112,7 @@ fn action_regions_fit_without_overlap() {
         download_url: "https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.14/Crownsoid-Setup-0.1.14.exe".into(),
         sha256: None,
         size: 1000,
+        notes: Vec::new(),
     };
     for has_update in [false, true] {
         for page in 0..TABS.len() {
