@@ -1,0 +1,158 @@
+name: macOS packages
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag (e.g. v0.1.18) to publish macOS DMG packages'
+        required: false
+        type: string
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, rust_target: aarch64-apple-darwin, cmake_arch: arm64, label: arm64 }
+          - { arch: x86_64, rust_target: x86_64-apple-darwin, cmake_arch: x86_64, label: x64 }
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.rust_target }}
+      - name: Build raylib 5.5
+        run: |
+          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git "$RUNNER_TEMP/raylib"
+          test "$(git -C "$RUNNER_TEMP/raylib" rev-parse HEAD)" = c1ab645ca298a2801097931d1079b10ff7eb9df8
+          cmake -S "$RUNNER_TEMP/raylib" -B "$RUNNER_TEMP/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_EXAMPLES=OFF \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/local" \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DGLFW_BUILD_WAYLAND=OFF
+          cmake --build "$RUNNER_TEMP/build" --parallel 4
+          cmake --install "$RUNNER_TEMP/build"
+      - name: Run unit tests
+        if: matrix.arch == 'arm64'
+        env:
+          RUSTFLAGS: -L native=${{ runner.temp }}/local/lib
+          DYLD_LIBRARY_PATH: ${{ runner.temp }}/local/lib
+        run: cargo test --locked --offline
+      - name: Build release binary
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '12.0'
+          RUSTFLAGS: -L native=${{ runner.temp }}/local/lib
+        run: cargo build --release --locked --offline --target ${{ matrix.rust_target }}
+      - name: Bundle Crownsoid.app and build DMG
+        env:
+          ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import re,pathlib; print(re.search(r"^version = \"([0-9.]+)\"", pathlib.Path("Cargo.toml").read_text(), re.M)[1])')
+          APP="$RUNNER_TEMP/Crownsoid.app"
+          rm -rf "$APP"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources/licenses"
+          cp "target/$RUST_TARGET/release/crownsoid" "$APP/Contents/MacOS/crownsoid"
+          chmod +x "$APP/Contents/MacOS/crownsoid"
+
+          DYLIB_REF=$(otool -L "$APP/Contents/MacOS/crownsoid" | awk '/libraylib/{print $1; exit}')
+          if [ -z "$DYLIB_REF" ]; then
+            echo "libraylib reference not found in otool -L output"
+            otool -L "$APP/Contents/MacOS/crownsoid"
+            exit 1
+          fi
+          DYLIB_NAME=$(basename "$DYLIB_REF")
+          if [ -e "$RUNNER_TEMP/local/lib/$DYLIB_NAME" ]; then
+            DYLIB_SRC=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER_TEMP/local/lib/$DYLIB_NAME")
+          else
+            DYLIB_SRC=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$RUNNER_TEMP/local/lib/libraylib.dylib")
+          fi
+          cp "$DYLIB_SRC" "$APP/Contents/Frameworks/$DYLIB_NAME"
+          chmod +x "$APP/Contents/Frameworks/$DYLIB_NAME"
+
+          install_name_tool -id "@executable_path/../Frameworks/$DYLIB_NAME" "$APP/Contents/Frameworks/$DYLIB_NAME"
+          install_name_tool -change "$DYLIB_REF" "@executable_path/../Frameworks/$DYLIB_NAME" "$APP/Contents/MacOS/crownsoid"
+
+          echo "--- Binary arch & linked libraries ---"
+          BIN_ARCH=$(lipo -archs "$APP/Contents/MacOS/crownsoid")
+          test "$BIN_ARCH" = "$ARCH"
+          otool -L "$APP/Contents/MacOS/crownsoid"
+          if otool -L "$APP/Contents/MacOS/crownsoid" | grep -E "$RUNNER_TEMP|/Users/"; then
+            echo "Unexpected non-bundled dylib reference found"
+            exit 1
+          fi
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Crownsoid</string>
+            <key>CFBundleDisplayName</key><string>Crownsoid</string>
+            <key>CFBundleIdentifier</key><string>dev.crownsoid.Crownsoid</string>
+            <key>CFBundleExecutable</key><string>crownsoid</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          cp LICENSE assets/OFL.txt assets/raylib-LICENSE assets/qrcodegen-LICENSE "$APP/Contents/Resources/licenses/"
+
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          STAGE="$RUNNER_TEMP/dmg-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" target/macos
+          cp -R "$APP" "$STAGE/Crownsoid.app"
+          ln -s /Applications "$STAGE/Applications"
+          DMG="target/macos/Crownsoid-macos-${LABEL}.dmg"
+          hdiutil create -volname "Crownsoid" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
+          ls -lh "$DMG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crownsoid-macos-${{ matrix.label }}
+          path: target/macos/Crownsoid-macos-${{ matrix.label }}.dmg
+          if-no-files-found: error
+  release:
+    needs: [build]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-macos-arm64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-macos-x64
+          path: release-assets
+      - name: Publish macOS packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la release-assets
+          (cd release-assets && sha256sum Crownsoid-macos-*.dmg > SHA256SUMS-macos.txt)
+          cat release-assets/SHA256SUMS-macos.txt
+          if gh release view "$RELEASE_TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber -R "$REPO"
+          else
+            gh release create "$RELEASE_TAG" release-assets/* -R "$REPO" \
+              --target "${{ github.ref_name }}" \
+              --title "Crownsoid $RELEASE_TAG" \
+              --notes "Crownsoid $RELEASE_TAG macOS DMG packages (arm64 & x64)."
+          fi
