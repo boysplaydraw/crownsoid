@@ -84,7 +84,7 @@ jobs:
           BIN_ARCH=$(lipo -archs "$APP/Contents/MacOS/crownsoid")
           test "$BIN_ARCH" = "$ARCH"
           otool -L "$APP/Contents/MacOS/crownsoid"
-          if otool -L "$APP/Contents/MacOS/crownsoid" | grep -E "$RUNNER_TEMP|/Users/"; then
+          if otool -L "$APP/Contents/MacOS/crownsoid" | tail -n +2 | grep -E "$RUNNER_TEMP|/Users/"; then
             echo "Unexpected non-bundled dylib reference found"
             exit 1
           fi
