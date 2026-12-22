@@ -1,11 +1,12 @@
 # Crownsoid
 
-MIT lisanslı, **açık kaynaklı (open-source)** çok platformlu yerel Boosteroid bulut oyun istemcisi (**Windows x64**, **Android / Android TV**, **Linux** ve **PS4 standalone**). Sürüm notları ve tüm değişiklikler için [Değişiklik Günlüğü (CHANGELOG.md)](CHANGELOG.md) dosyasına bakın. Windows x64 sürümü için `Crownsoid-Setup-0.1.17.exe` kurulum paketini veya `crownsoid.exe` dosyasını açın. Kütüphane ve ayarlar yerel arayüzde çalışır. Windows’ta tarayıcı yalnızca kullanıcı “Tarayıcıda giriş yap” seçeneğini seçtiğinde açılır. Oyun yayını uygulamanın içinde kalır. Windows x64 sürümü Boosteroid oturumunu doğrudan API üzerinden başlatmayı dener. Canlı hizmetle uçtan uca doğrulama henüz tamamlanmadı.
+MIT lisanslı, **açık kaynaklı (open-source)** çok platformlu yerel Boosteroid bulut oyun istemcisi (**Windows x64**, **Android / Android TV**, **Linux** ve **PS4 standalone**). Sürüm notları ve tüm değişiklikler için [Değişiklik Günlüğü (CHANGELOG.md)](CHANGELOG.md) dosyasına bakın. Windows x64 sürümü için `Crownsoid-Setup-0.1.17.exe` kurulum paketini veya `crownsoid.exe` dosyasını açın. Kütüphane ve ayarlar yerel arayüzde çalışır. Windows’ta tarayıcı yalnızca kullanıcı “Tarayıcıda giriş yap” seçeneğini seçtiğinde açılır. Oyun yayını uygulamanın içinde kalır.
 
 ## Kullanım
 
 - Yön tuşları, D-pad veya sol çubuk ile gezinin. Enter veya A ile seçin. Esc, B veya sağ tık ile menüye dönün. F11 tam ekranı değiştirir. Gamepad simgesi ve ipuçları yalnızca bağlı bir kontrolcü algılandığında görünür.
-- Yayın tercihleri Windows’ta %APPDATA%/Crownsoid/settings.txt dosyasına kaydedilir. Önceki sürümün library.txt dosyası korunur.
+- Kütüphanede **Sırala** ve **Filtre** için kaydırılabilir seçim menüleri ile **Favoriler (`★`)** desteği yer alır. 4 sekmeli Ayarlar (Yayın, Arayüz, Hata Bildir, Hakkında), GitHub otomatik güncelleme ve canlı değişiklik günlüğü dahildir.
+- Yayın tercihleri Windows’ta `%APPDATA%/Crownsoid/settings.txt` dosyasına kaydedilir.
 
 ## Yayın ayarları
 
@@ -15,7 +16,7 @@ Windows x64 tarafında çözünürlük ve kare hızı istekleri yayın ağ geçi
 
 ### Performans göstergesi
 
-Yayın ayarlarında Performans göstergesi açıksa ilk oyun karesiyle birlikte sol üstte ayrıntılı panel görünür. İlk kurulumda açıktır. Var olan Açık veya Kapalı tercihi korunur. Yayın sırasında F3 paneli yalnızca o oturumda açıp kapatır. Uygulama menüsünde F3 kayıtlı ayarı değiştirir. Menüdeki küçük göstergede arayüzün hızı ve hedef Mbps yer alır.
+Yayın ayarlarında Performans göstergesi açıksa ilk oyun karesiyle birlikte seçilen köşede panel görünür. İlk kurulumda açıktır; var olan tercih korunur. Yayın sırasında **Windows’ta `F3` / `Start+L1`**, **Android’de `Start+L1` / `F3` / üst çubuk `FPS` düğmesi**, **PS4’te `OPTIONS+L1`** ile panel `Kapalı → Ayrıntılı → Tek satır` arasında canlı olarak değiştirilir. Uygulama menüsünde `F3` kayıtlı ayarı değiştirir. Menüdeki küçük göstergede arayüzün hızı ve hedef Mbps yer alır.
 
 Yayın panelinde çözünürlük ve codec, çözülen görüntüden alınır. Sayaç ilk görüntüden itibaren geçen süreyi gösterir. Ölçümler yaklaşık saniyede bir yenilenir. İlk örnek gelene kadar alanlarda -- görünür.
 
@@ -29,7 +30,7 @@ Windows'ta H.265 veya AV1 seçildiğinde istemci yerel desteği denetler ve terc
 
 ## İlk giriş ve oturum
 
-Windows 0.1.13 sürümünde kayıtlı oturum varsa doğrudan Library açılır. İlk girişte Hesap ekranında iki yöntemden birini seçin.
+Kayıtlı oturum varsa doğrudan Library açılır. İlk girişte Hesap ekranında iki yöntemden birini seçin.
 
 - **QR koduyla giriş yap** düğmesine basıp kodu telefonunuzla tarayın ve Boosteroid’de onaylayın.
 - **Tarayıcıda giriş yap** düğmesi bilgisayarınızın varsayılan tarayıcısında Boosteroid’in onay bağlantısını açar. Gerekirse e-posta, şifre ve ikinci doğrulama adımlarını Boosteroid’de tamamlayıp Crownsoid’e dönün. Crownsoid şifrenizi almaz.
@@ -60,7 +61,7 @@ Library, My Library veya Install listesinden bir oyun seçin. Kartı fare, Enter
 2. İsteğe bağlı Bağlantıyı denetle düğmesi yerel WebRTC teklifini, seçili çözücüyle örnek video karesini ve hesap üzerinden ağ geçidi listesini sınar. Makine ayırmaz ve uçtan uca oynatmayı doğrulamaz.
 3. Yayını başlat mevcut Boosteroid oturumunu kullanır. Aynı oyunun etkin oturumu bulunduğunda ona bağlanmayı dener. Diğer durumlarda seçtiğiniz oyun kimliğiyle Boosteroid sırasına girer. Bu işlem hesabınızda gerçek bir bulut oyun oturumu açabilir ve kullanım sürenizi etkileyebilir. Abonelik, oyun lisansı ve mağaza girişleri geçerlidir.
 4. Sırada İptal et veya Esc ile çıkabilirsiniz. İstemci kendi başlattığı sıradan ayrılma isteğini gönderir. Sunucu oturum oluşturmayı tamamlamışsa iptal düğmesi uzak makineyi kapatmayabilir.
-5. Yayında **F10** veya gamepad üzerinde **Back + Start** oturum menüsünü açar. Yön tuşlarıyla seçin ve Enter veya A ile onaylayın. Esc veya B oyuna döner. F11 tam ekranı, F3 performans göstergesini değiştirir.
+5. Yayında **F10** veya gamepad üzerinde **Back + Start** oturum menüsünü açar. Yön tuşlarıyla seçin ve Enter veya A ile onaylayın. Esc veya B oyuna döner. **F11** tam ekranı, **F3** / **Start+L1** 3 kademeli performans göstergesini, **L3+R3** gamepad fare modunu, **F12** ekran görüntüsü almayı tetikler.
 6. **Yayından ayrıl** yerel bağlantıyı keser. Boosteroid oturumu açık tuttuğu sürece geri dönebilirsiniz. **Oturumu sonlandır** onaydan sonra uzak oyunun kapatılmasını ister. Önce oyunu kaydedin. Sunucudan kapanış doğrulanamazsa uyarı gösterilir ve devam kaydı korunur.
 
 Windows, son oyun ve oturum kimliğini kullanıcıya özel DPAPI korumasıyla `%LOCALAPPDATA%\Crownsoid\resume.dpapi` içinde saklar. Hesaptan çıkınca bu kayıt silinir. Uygulamayı yeniden açtığınızda aynı oyunda **Devam et / Başlat** seçeneğini kullanın. İstemci canlı oturumları ve gerekirse kayıtlı kimliği sunucudan kontrol eder. Boosteroid oturumu kapatmışsa yeni oturum başlatılabilir.
@@ -73,9 +74,9 @@ Canlı oynatma ve ayrıntı ekranındaki test Windows x64 için medya desteği e
 
 Crownsoid hesap ve katalog için curl, yayın API'si ve WebSocket için Windows WinHTTP, medya için yerel WebRTC ve FFmpeg kullanır. Tarayıcıyla girişte yalnızca Boosteroid’in tek kullanımlık onay bağlantısı açılır. Uygulamada kayıtlı erişim ve yenileme anahtarları tarayıcıya aktarılmaz. Eski web profilleri okunmaz veya silinmez. Sorun bildirirken yalnızca ekrandaki hata metnini ve sayısal kodları paylaşın. Oturum kimliğinizi, erişim belirtecinizi veya bağlantı sorgunuzu paylaşmayın.
 
-Oyun seçimi, sıra, iptal ve aynı oyunu sürdürme örnek API yanıtlarıyla test edildi. WebRTC teklifi ve yerel ICE adayı oluşturma ile RTP paketinden görüntü ve Opus ses çözme sınandı. Deneme ortamında dış ağ ve yerel UDP trafiği çalışmadığı için iki uç arasındaki WebRTC aktarımı ve gerçek hesapla oynatma doğrulanamadı. Sunucu seçimi otomatik. Linux, macOS ve PS4 için bu yayın uygulaması henüz yok.
+Windows x64, Android / Android TV ve PS4 standalone sürümleri yerel WebRTC oyun yayınını destekler. Boosteroid sunucu MS gecikme testi Ayarlar üzerinden çalıştırılabilir. Linux ve macOS için canlı oyun yayını henüz eklenmemiştir.
 
-Protokol referansı olarak kullanıcı tarafından sağlanan [OpenStroid](https://github.com/OpenCloudGaming/OpenStroid) kaynak kodundaki server/app.ts, server/lib/upstream.ts, src/stream/OpenStroidStreamClient.ts ve GamepadController.ts incelendi. Oturum ve giriş akışı Rust'a uyarlandı. OpenStroid çalıştırılmaz. İlgili lisans OPENSTROID-LICENSE.txt dosyasındadır.
+Protokol referansı olarak [OpenStroid](https://github.com/OpenCloudGaming/OpenStroid) kaynak kodu incelendi ve oturum/giriş akışı Rust’a uyarlandı; OpenStroid çalıştırılmaz.
 
 ## Kaynaktan derleme
 
@@ -85,16 +86,17 @@ Linux için asgari hedef **Ubuntu 22.04 LTS (x86_64 ve ARM64)**. GitHub Actions,
 
 Linux ve macOS için raylib 5.5 paylaşımlı kütüphanesini sisteminize kurun. Bağlayıcının raylib dizinini bulduğundan emin olun. Özel dizinlerde RUSTFLAGS="-L native=/dizin/lib" kullanın. Ardından cargo test ve cargo build --release çalıştırın. Linux ve macOS üzerinde oyun bilgileri kodu mevcuttur. Bu platformlar doğrulanmadı.
 
-Lisanslar LICENSE, assets/OFL.txt ve assets/raylib-LICENSE dosyalarındadır.
-
-
-
-
-
-
-
-
+Lisanslar [LICENSE](LICENSE), [assets/OFL.txt](assets/OFL.txt), [assets/raylib-LICENSE](assets/raylib-LICENSE) ve [assets/qrcodegen-LICENSE](assets/qrcodegen-LICENSE) dosyalarındadır.
 
 ## Android telefon ve Android TV
 
-[Android derleme ve cihaz kontrolleri](android/README.md) ayrı bir Android projesinde yer alıyor. Windows’ta `Android-Derle.cmd` dosyası Android 9 ve üzeri telefonlar ile Android TV için `Android.apk` oluşturur. Android arayüzü Java, tuş eşlemesi Rust, ses ve görüntü aktarımı WebRTC kullanır. Debug APK derlendi ve imzası doğrulandı. Gerçek cihazda giriş ve yayın testleri bekliyor.
+[Android derleme ve cihaz kontrolleri](android/README.md) ayrı bir Android projesinde yer alıyor. Windows’ta `Android-Derle.cmd` dosyası Android 9 ve üzeri telefonlar ile Android TV için `Android.apk` oluşturur. Android arayüzü Java, tuş eşlemesi Rust, ses ve görüntü aktarımı WebRTC kullanır. Fiziksel ve sanal gamepad, `L3+R3` / `Start+R3` fare modu, `#@!` sembol katmanlı sanal klavye, 3 kademeli canlı performans paneli (`Start+L1` / `F3` / `FPS`), canlı GitHub değişiklik günlüğü ve uygulama içi APK güncelleme dahildir.
+
+## PlayStation 4 (Standalone)
+
+`PS4.pkg` (`CRWN00001`), PC yardımcısı gerektirmeyen %100 bağımsız bir PS4 istemcisidir. Tüm TLS, DTLS-SRTP ve medya çözümleme işlemleri konsol üzerinde çalışır.
+
+- **Yayın motoru**: PS4 Yerel WebRTC, varsayılan Videodec2 donanım / OpenH264 çözücüsü ve Opus ses (FEC/PLC).
+- **Kontroller**: DualShock 4 ve USB klavye/fare desteği, `OPTIONS` basılı Oturum Menüsü, `OPTIONS+L1` 3 kademeli performans paneli, `L3+R3` fare modu (L1/L2/Circle sağ tık, R1/R2/Cross sol tık, sağ analog / D-pad scroll) ve `#@!` sembol katmanlı sanal klavye.
+- **Kararlılık ve veri**: Asenkron oyun kapak görselleri, güvenilir oturum sonlandırma ve oyun değiştirme akışı, sol analog kayması (stick drift) koruması (`Menüde sol analog` anahtarı ve 4 seviyeli ölü bölge) ile SaveData + GoldHEN yedeği.
+- **Güncelleme ve derleme**: Hakkında sekmesinde canlı GitHub değişiklik günlüğü ve QR sürüm bağlantısı yer alır. Kaynaktan derlemek için `python ps4/build.py` komutunu çalıştırın.

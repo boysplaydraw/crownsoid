@@ -35,4 +35,4 @@ Bu komutun çıktısı `android/app/build/outputs/apk/debug/app-debug.apk` dosya
 
 Cihaz doğrulamasında hem telefon hem TV ana ekranından açılma, dokunmadan tüm menülerde gezinme, QR girişi, yeniden açılışta oturum, oyun listeleri, sıradan çıkış, gerçek yayın, ses, giriş aygıtı takıp çıkarma ve panel değerleri kontrol edilmelidir.
 
-Windows derlemesi, JUnit testlerini `:app:verifyDebugProtocol` göreviyle ayrı bir Java sürecinde çalıştırır. Türkçe karakter içeren proje yollarında kaynaklar geçici bir dizinde derlenir. Android 9 alt sınırı, telefon ve TV başlatıcıları, imza ve yerel kitaplıklar paket üzerinde kontrol edildi. Fiziksel cihaz testleri bekliyor.
+Windows derlemesi, JUnit testlerini `:app:verifyDebugProtocol` göreviyle ayrı bir Java sürecinde çalıştırır. Türkçe karakter içeren proje yollarında kaynaklar geçici bir dizinde derlenir. Android 9 alt sınırı, telefon ve TV başlatıcıları, imza ve yerel kitaplıklar paket üzerinde kontrol edildi.
