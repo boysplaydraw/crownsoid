@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.18" date="2026-12-22">
+      <description>
+        <p>Accurate Boosteroid store extraction (Steam, Epic Games, Rockstar Games Launcher, Ubisoft Connect, EA App, Xbox, Battle.net, etc.) without listing unsupported stores, plus single and multi-select store filtering across all platforms.</p>
+        <p xml:lang="tr">Desteklenmeyen mağazaları göstermeyen gerçek Boosteroid mağaza algılama (Steam, Epic Games, Rockstar Games Launcher, Ubisoft Connect, EA App, Xbox, Battle.net vb.) ve tüm platformlarda tek/çoklu seçim mağaza filtresi.</p>
+      </description>
+    </release>
     <release version="0.1.17" date="2026-12-22">
       <description>
         <p>Live in-app GitHub Release changelog across PS4, Android, and Windows/Linux, repository CHANGELOG.md, and PS4 session termination, game switching, and stick-drift fixes.</p>

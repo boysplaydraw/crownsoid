@@ -2,6 +2,12 @@
 
 Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
 
+## v0.1.18 (2026-12-22)
+- Gerçek mağaza algılama (Windows/Linux, Android, PS4): Boosteroid API yanıtlarındaki `store`, `stores`, `launcher`, `platform`, `distribution`, `provider`, `drm`, `client`, `vendor`, `marketplace` alanları ile ikon/etiket ve başlık/slug geri dönüşü taranarak gerçek mağazalar (`Steam`, `Epic Games`, `Rockstar Games Launcher`, `Ubisoft Connect`, `EA App`, `Xbox`, `Battle.net`, `Wargaming`, `Riot Games`, `GOG`, `Standalone`) otomatik algılanır. Desteklenmeyen veya kütüphanede oyunu olmayan mağazalar listeye eklenmez.
+- Tek ve çoklu mağaza filtresi: tüm platformlarda aynı anda birden fazla mağaza seçilip filtrelenebilir (ör. `Steam` + `Rockstar Games Launcher`), çoklu mağaza oyunları her mağazasında ayrı ayrı sayılır ve filtrelenir.
+- Android ve PS4 üzerinde onay kutulu çoklu seçim modalı (`Temizle` / `Uygula`); Windows/Linux üzerinde `✓` onay kutulu ve tıklanabilir `Uygula` düğmeli çoklu seçim modalı.
+- Güncel `README.md` temizliği ve tüm platform sürümlerinin `v0.1.18` olarak hizalanması (PS4 PKG `v01.20`, Android `0.1.18-android.15`, Windows/Linux `0.1.18`).
+
 ## v0.1.17 (2026-12-22)
 - Canlı Değişiklik Günlüğü: PS4, Android ve Windows istemcileri GitHub Releases notlarını doğrudan uygulama içinde (yeni güncelleme kartında ve Hakkında sekmesinde) otomatik gösterir; çevrimdışı modda yerleşik özet kullanılır.
 - Depo genelinde `CHANGELOG.md` eklendi ve `README.md` bağlantısı güncellendi.

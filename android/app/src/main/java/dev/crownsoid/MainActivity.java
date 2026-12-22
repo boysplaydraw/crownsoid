@@ -51,7 +51,8 @@ public final class MainActivity extends Activity {
     private int tab,settingsTab,sortMode;
     private boolean favOnly;
     private long streamStartMs;
-    private String search="",storeFilter="",lastError="",lastHudRaw="Performans verileri bekleniyor…";
+    private String search="",lastError="",lastHudRaw="Performans verileri bekleniyor…";
+    private final List<String> storeFilters=new ArrayList<>();
     private Button sortChip,filterChip,favChip;
     private SpeedTest.Report speedReport;
     private String speedStatus="";
@@ -711,7 +712,7 @@ public final class MainActivity extends Activity {
             boolean active=tab==n;
             Button b=chipButton(TABS[i],active,()->{
                 if(n==3)settings();
-                else{remember();if(tab!=n)storeFilter="";tab=n;library(true);}
+                else{remember();if(tab!=n)storeFilters.clear();tab=n;library(true);}
             });
             cell(nav,b);
             if(active)b.requestFocus();
@@ -795,28 +796,10 @@ public final class MainActivity extends Activity {
                 else if(sortChip!=null){sortChip.setText("Sırala: "+SORT_MODES[sortMode]+" ▾");styleChip(sortChip,sortMode!=0);}
             },sortChip);
         });
-        filterChip=chipButton("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter)+" ▾",!storeFilter.isEmpty(),()->{
+        filterChip=chipButton("Mağaza: "+storeFilterLabel(storeFilters)+" ▾",!storeFilters.isEmpty(),()->{
             List<JSONObject> src=cache.get(tab);
             List<String> stores=src!=null?collectStores(src):Collections.emptyList();
-            String[] labels=new String[stores.size()+1];
-            String[] counts=new String[stores.size()+1];
-            labels[0]="Tümü";
-            counts[0]=src!=null?String.valueOf(src.size()):"0";
-            int sel=0;
-            for(int si=0;si<stores.size();si++){
-                String st=stores.get(si);
-                labels[si+1]=st;
-                int cnt=0;
-                if(src!=null)for(JSONObject obj:src)if(gameStore(obj).equalsIgnoreCase(st))cnt++;
-                counts[si+1]=String.valueOf(cnt);
-                if(st.equalsIgnoreCase(storeFilter))sel=si+1;
-            }
-            showPickerModal("Mağaza filtresi",labels,counts,sel,picked->{
-                storeFilter=picked==0?"":stores.get(picked-1);
-                positions[tab]=0;
-                if(src!=null)show(src,false);
-                else if(filterChip!=null){filterChip.setText("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter)+" ▾");styleChip(filterChip,!storeFilter.isEmpty());}
-            },filterChip);
+            showStoreFilterModal(src,stores,filterChip);
         });
         favChip=chipButton("★ Favoriler",favOnly,()->{
             favOnly=!favOnly;
@@ -892,33 +875,238 @@ public final class MainActivity extends Activity {
         return java.text.Normalizer.normalize(value.trim().toLowerCase(Locale.ROOT),java.text.Normalizer.Form.NFD)
             .replaceAll("\\p{M}+","").replace('ı','i');
     }
-    static String gameStore(JSONObject game){
-        String store=field(game,"store","platform","storeName","platformName");
-        for(String k:new String[]{"store","platform"})if(game.optJSONObject(k)!=null){
-            String nested=field(game.optJSONObject(k),"name","title","slug");
-            if(!nested.isEmpty()){store=nested;break;}
+    private static final String[] STORE_KEYS={
+        "store","stores","storeName","store_name","storeTitle","store_title","gameStore","game_store",
+        "gameStores","game_stores","applicationStore","application_store","launcher","launchers",
+        "launcherName","launcher_name","platform","platforms","platformName","platform_name",
+        "gamePlatform","game_platform","distribution","distributions","provider","providers",
+        "retailer","retailers","drm","client","clients","vendor","marketplace"
+    };
+    private static final String[] STORE_HINT_KEYS={
+        "storeIcon","store_icon","launcherIcon","launcher_icon","platformIcon","platform_icon",
+        "icons","badges","tags","labels"
+    };
+    private static String matchKnownStoreExact(String raw){
+        if(raw==null)return null;
+        String norm=raw.trim().toLowerCase(Locale.ROOT).replace('_',' ').replace('-',' ').replaceAll("\\s+"," ").trim();
+        switch(norm){
+            case "steam": return "Steam";
+            case "epic": case "epic games": case "epic games store": case "epicgames": case "egs": return "Epic Games";
+            case "rockstar": case "rockstar games": case "rockstar launcher": case "rockstar games launcher":
+            case "rockstar social club": case "social club": case "rgl": return "Rockstar Games Launcher";
+            case "ubisoft": case "ubisoft connect": case "ubisoft+": case "ubisoft plus": case "uplay": return "Ubisoft Connect";
+            case "ea": case "ea app": case "ea play": case "eaapp": case "electronic arts": case "origin": return "EA App";
+            case "xbox": case "xbox app": case "xbox game pass": case "xbox live":
+            case "microsoft": case "microsoft store": case "ms store": case "windows store": return "Xbox";
+            case "battle.net": case "battlenet": case "battle net": case "blizzard": case "blizzard battle.net": return "Battle.net";
+            case "wargaming": case "wargaming.net": case "wgc": return "Wargaming";
+            case "riot": case "riot games": case "riot client": return "Riot Games";
+            case "gog": case "gog.com": case "gog galaxy": return "GOG";
+            case "standalone": return "Standalone";
+            default: return null;
         }
-        return store.trim();
+    }
+    private static boolean hasAsciiWord(String haystack,String needle){
+        int nLen=needle.length();
+        if(nLen==0 || haystack.length()<nLen)return false;
+        int idx=0;
+        while((idx=haystack.indexOf(needle,idx))>=0){
+            boolean leftOk=idx==0 || !Character.isLetterOrDigit(haystack.charAt(idx-1));
+            int end=idx+nLen;
+            boolean rightOk=end==haystack.length() || !Character.isLetterOrDigit(haystack.charAt(end));
+            if(leftOk && rightOk)return true;
+            idx++;
+        }
+        return false;
+    }
+    private static String matchKnownStoreToken(String raw){
+        String exact=matchKnownStoreExact(raw);
+        if(exact!=null)return exact;
+        if(raw==null)return null;
+        String low=raw.trim().toLowerCase(Locale.ROOT);
+        if(low.isEmpty())return null;
+        String[][] pats={
+            {"rockstar","Rockstar Games Launcher"},{"social club","Rockstar Games Launcher"},
+            {"ubisoft","Ubisoft Connect"},{"uplay","Ubisoft Connect"},
+            {"battle.net","Battle.net"},{"battlenet","Battle.net"},{"blizzard","Battle.net"},
+            {"wargaming","Wargaming"},{"epicgames","Epic Games"},{"epic games","Epic Games"},
+            {"epic","Epic Games"},{"steam","Steam"},
+            {"ea-app","EA App"},{"ea_app","EA App"},{"eaapp","EA App"},{"ea app","EA App"},{"ea play","EA App"},{"origin","EA App"},
+            {"microsoft store","Xbox"},{"ms-store","Xbox"},{"xbox","Xbox"},
+            {"riot","Riot Games"},{"gog","GOG"}
+        };
+        for(String[] pair:pats)if(hasAsciiWord(low,pair[0]))return pair[1];
+        return null;
+    }
+    static String canonicalStore(String raw){
+        if(raw==null)return "";
+        String cleaned=raw.replaceAll("\\s+"," ").trim();
+        if(cleaned.isEmpty())return "";
+        String known=matchKnownStoreExact(cleaned);
+        if(known!=null)return known;
+        String low=cleaned.toLowerCase(Locale.ROOT);
+        if(low.startsWith("http://") || low.startsWith("https://") || low.startsWith("//")){
+            String fromUrl=matchKnownStoreToken(low);
+            return fromUrl!=null?fromUrl:"";
+        }
+        if(cleaned.matches("\\d+"))return "";
+        return cleaned;
+    }
+    private static void addUniqueStore(List<String> out,String candidate){
+        if(candidate==null || candidate.isEmpty())return;
+        for(String old:out)if(old.equalsIgnoreCase(candidate))return;
+        out.add(candidate);
+    }
+    private static List<String> splitStoreString(String raw){
+        List<String> out=new ArrayList<>();
+        if(raw==null || raw.isEmpty())return out;
+        for(String part:raw.split("[,;|]")){
+            for(String piece:part.split(" / ")){
+                addUniqueStore(out,canonicalStore(piece));
+            }
+        }
+        return out;
+    }
+    private static void collectExplicitStores(Object val,List<String> out,int depth){
+        if(val==null || val==JSONObject.NULL || depth>2 || out.size()>=12)return;
+        if(val instanceof String){
+            for(String item:splitStoreString((String)val))addUniqueStore(out,item);
+            return;
+        }
+        if(val instanceof org.json.JSONArray){
+            org.json.JSONArray arr=(org.json.JSONArray)val;
+            for(int i=0;i<Math.min(16,arr.length());i++)collectExplicitStores(arr.opt(i),out,depth+1);
+            return;
+        }
+        if(val instanceof JSONObject){
+            JSONObject obj=(JSONObject)val;
+            boolean found=false;
+            for(String k:new String[]{"name","title","displayName","label","storeName","platformName","launcherName","slug","code","key"}){
+                String s=obj.optString(k,"");
+                if(!s.isEmpty()){
+                    List<String> items=splitStoreString(s);
+                    if(!items.isEmpty()){
+                        found=true;
+                        for(String item:items)addUniqueStore(out,item);
+                        break;
+                    }
+                }
+            }
+            if(!found){
+                for(String k:new String[]{"icon","logo","image","url"}){
+                    String known=matchKnownStoreToken(obj.optString(k,""));
+                    if(known!=null){addUniqueStore(out,known);break;}
+                }
+            }
+        }
+    }
+    private static void collectHintStores(Object val,List<String> out,int depth){
+        if(val==null || val==JSONObject.NULL || depth>2 || out.size()>=8)return;
+        if(val instanceof String){
+            String known=matchKnownStoreToken((String)val);
+            if(known!=null)addUniqueStore(out,known);
+            return;
+        }
+        if(val instanceof org.json.JSONArray){
+            org.json.JSONArray arr=(org.json.JSONArray)val;
+            for(int i=0;i<Math.min(16,arr.length());i++)collectHintStores(arr.opt(i),out,depth+1);
+            return;
+        }
+        if(val instanceof JSONObject){
+            JSONObject obj=(JSONObject)val;
+            for(String k:new String[]{"name","title","slug","icon","logo","image","url","label"}){
+                if(obj.has(k))collectHintStores(obj.opt(k),out,depth+1);
+            }
+        }
+    }
+    private static void storesFromTitleOrSlug(JSONObject game,List<String> out){
+        String t=title(game);
+        if(!t.isEmpty()){
+            char[][] pairs={{'(',')'},{'[',']'}};
+            for(char[] p:pairs){
+                int pos=0;
+                while(pos<t.length()){
+                    int open=t.indexOf(p[0],pos);
+                    if(open<0)break;
+                    int close=t.indexOf(p[1],open+1);
+                    if(close<0)break;
+                    String inner=t.substring(open+1,close);
+                    String known=matchKnownStoreExact(inner);
+                    if(known==null)known=matchKnownStoreToken(inner);
+                    if(known!=null)addUniqueStore(out,known);
+                    pos=close+1;
+                }
+            }
+            for(String sep:new String[]{" - "," | "}){
+                int idx=t.lastIndexOf(sep);
+                if(idx>=0){
+                    String known=matchKnownStoreExact(t.substring(idx+sep.length()));
+                    if(known!=null)addUniqueStore(out,known);
+                }
+            }
+        }
+        if(!out.isEmpty())return;
+        String slug=game.optString("slug","").toLowerCase(Locale.ROOT);
+        if(!slug.isEmpty()){
+            String[][] toks={
+                {"rockstar","Rockstar Games Launcher"},{"ubisoft","Ubisoft Connect"},{"uplay","Ubisoft Connect"},
+                {"battlenet","Battle.net"},{"battle-net","Battle.net"},{"blizzard","Battle.net"},
+                {"wargaming","Wargaming"},{"epic","Epic Games"},{"steam","Steam"},{"xbox","Xbox"},
+                {"origin","EA App"},{"ea-app","EA App"},{"ea_app","EA App"},{"riot","Riot Games"},{"gog","GOG"}
+            };
+            for(String[] pair:toks)if(hasAsciiWord(slug,pair[0]))addUniqueStore(out,pair[1]);
+        }
+    }
+    static List<String> gameStores(JSONObject game){
+        List<String> out=new ArrayList<>();
+        if(game==null)return out;
+        for(String k:STORE_KEYS)if(game.has(k) && !game.isNull(k))collectExplicitStores(game.opt(k),out,0);
+        if(out.isEmpty()){
+            for(String k:STORE_HINT_KEYS)if(game.has(k) && !game.isNull(k))collectHintStores(game.opt(k),out,0);
+        }
+        if(out.isEmpty())storesFromTitleOrSlug(game,out);
+        return out;
+    }
+    static String gameStore(JSONObject game){
+        List<String> list=gameStores(game);
+        if(list.isEmpty())return "";
+        StringBuilder sb=new StringBuilder();
+        for(int i=0;i<list.size();i++){if(i>0)sb.append(", ");sb.append(list.get(i));}
+        return sb.toString();
+    }
+    static String storeFilterLabel(List<String> filters){
+        if(filters==null || filters.isEmpty())return "Tümü";
+        if(filters.size()==1)return filters.get(0);
+        return filters.size()+" mağaza";
     }
     static List<String> collectStores(List<JSONObject> source){
         List<String> stores=new ArrayList<>();
         for(JSONObject game:source){
-            String s=gameStore(game);
-            if(s.isEmpty())continue;
-            boolean exists=false;
-            for(String old:stores)if(old.equalsIgnoreCase(s)){exists=true;break;}
-            if(!exists)stores.add(s);
+            for(String s:gameStores(game))addUniqueStore(stores,s);
         }
         stores.sort((a,b)->a.toLowerCase(Locale.ROOT).compareTo(b.toLowerCase(Locale.ROOT)));
         return stores;
     }
     static List<JSONObject> filterAndSortGames(List<JSONObject> source,String search,String storeFilter,int sortMode){
+        List<String> list=storeFilter==null || storeFilter.trim().isEmpty()
+            ?Collections.emptyList():Collections.singletonList(storeFilter.trim());
+        return filterAndSortGames(source,search,list,sortMode);
+    }
+    static List<JSONObject> filterAndSortGames(List<JSONObject> source,String search,Collection<String> selectedStores,int sortMode){
         String term=normalizeTitle(search==null?"":search);
-        String sf=storeFilter==null?"":storeFilter.trim();
+        boolean hasStores=selectedStores!=null && !selectedStores.isEmpty();
         List<JSONObject> out=new ArrayList<>();
         for(JSONObject game:source){
             if(!term.isEmpty() && !normalizeTitle(title(game)).contains(term))continue;
-            if(!sf.isEmpty() && !gameStore(game).equalsIgnoreCase(sf))continue;
+            if(hasStores){
+                List<String> gs=gameStores(game);
+                boolean matched=false;
+                for(String f:selectedStores){
+                    for(String s:gs)if(s.equalsIgnoreCase(f)){matched=true;break;}
+                    if(matched)break;
+                }
+                if(!matched)continue;
+            }
             out.add(game);
         }
         if(sortMode==1)out.sort((a,b)->normalizeTitle(title(a)).compareTo(normalizeTitle(title(b))));
@@ -948,29 +1136,30 @@ public final class MainActivity extends Activity {
     }
     private void show(List<JSONObject> source,boolean focusList){
         List<String> stores=collectStores(source);
-        if(!storeFilter.isEmpty() && !stores.isEmpty()){
-            boolean valid=false;
-            for(String s:stores)if(s.equalsIgnoreCase(storeFilter)){valid=true;break;}
-            if(!valid)storeFilter="";
+        if(!storeFilters.isEmpty() && !stores.isEmpty()){
+            storeFilters.removeIf(f->{
+                for(String s:stores)if(s.equalsIgnoreCase(f))return false;
+                return true;
+            });
         }
         if(sortChip!=null){
             sortChip.setText("Sırala: "+SORT_MODES[sortMode]+" ▾");
             styleChip(sortChip,sortMode!=0);
         }
         if(filterChip!=null){
-            filterChip.setText("Mağaza: "+(storeFilter.isEmpty()?"Tümü":storeFilter)+" ▾");
-            styleChip(filterChip,!storeFilter.isEmpty());
+            filterChip.setText("Mağaza: "+storeFilterLabel(storeFilters)+" ▾");
+            styleChip(filterChip,!storeFilters.isEmpty());
         }
         if(favChip!=null){
             favChip.setText("★ Favoriler");
             styleChip(favChip,favOnly);
         }
-        List<JSONObject> games=filterAndSortGames(source,search,storeFilter,sortMode);
+        List<JSONObject> games=filterAndSortGames(source,search,storeFilters,sortMode);
         if(favOnly)games=filterFavorites(games,favorites());
         String term=normalizeTitle(search);
-        boolean filtered=!term.isEmpty() || !storeFilter.isEmpty() || favOnly;
+        boolean filtered=!term.isEmpty() || !storeFilters.isEmpty() || favOnly;
         status.setText(games.isEmpty() && filtered?"Oyun bulunamadı":
-            (tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+(storeFilter.isEmpty() && !favOnly?"":" / "+source.size())+" oyun");
+            (tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+(storeFilters.isEmpty() && !favOnly?"":" / "+source.size())+" oyun");
         list.setAdapter(new ArrayAdapter<JSONObject>(this,android.R.layout.simple_list_item_1,games){
             public View getView(int pos,View old,ViewGroup parent){
                 JSONObject game=getItem(pos);
@@ -1037,11 +1226,7 @@ public final class MainActivity extends Activity {
                 if(!part.isEmpty() && initials.length()<2)initials+=part.substring(0,part.offsetByCodePoints(0,1));
             }
             badgeView.setText(initials.toUpperCase(Locale.ROOT));
-            String store=field(game,"store","platform","storeName","platformName");
-            for(String k:new String[]{"store","platform"})if(game.optJSONObject(k)!=null){
-                store=field(game.optJSONObject(k),"name","title","slug");
-                if(!store.isEmpty())break;
-            }
+            String store=gameStore(game);
             storeView.setText(store.isEmpty()?"Boosteroid":store);
             boolean showFav=prefs.getBoolean("show_fav_icon",true);
             favView.setVisibility(showFav && isFavorite(id(game))?View.VISIBLE:View.GONE);
@@ -2038,13 +2223,12 @@ public final class MainActivity extends Activity {
             }
             notes=sb.toString();
         }else{
-            notes="v0.1.17\n"
+            notes="v0.1.18\n"
+                +"• Gerçek Boosteroid mağaza algılama (desteklenmeyen mağazalar listelenmez)\n"
+                +"• Tek ve çoklu seçim mağaza filtresi (Temizle / Uygula)\n\n"
+                +"v0.1.17\n"
                 +"• Canlı GitHub Değişiklik Günlüğü (yeni güncelleme kartında ve Hakkında ekranında)\n"
-                +"• Depo genelinde CHANGELOG.md ve PS4 v01.19 oturum sonlandırma / drift düzeltmeleri\n\n"
-                +"v0.1.16\n"
-                +"• Oyun içi 3 kademeli performans paneli (Start+L1 / F3 / FPS düğmesi)\n"
-                +"• Sembol katmanlı sanal klavye (#@!) ve 40 ms tuş basılı tutma\n"
-                +"• Geliştirilmiş Gamepad Fare modu (L3+R3 / Start+R3, scroll, L2/R2 tık)";
+                +"• Depo genelinde CHANGELOG.md ve PS4 oturum sonlandırma / drift düzeltmeleri";
         }
         TextView notesView=text(notes,12,SOFT);
         notesView.setLineSpacing(dp(2),1.25f);
@@ -2601,6 +2785,122 @@ public final class MainActivity extends Activity {
         if(restore!=null && restore.isAttachedToWindow() && restore.isShown()){
             setUiFocus(restore);
         }
+    }
+    private void showStoreFilterModal(List<JSONObject> src,List<String> stores,View returnFocus){
+        modalReturnFocus=null;
+        closeModal();
+        closeSystemKeyboard();
+        if(video!=null && video.hasPointerCapture())video.releasePointerCapture();
+        modalReturnFocus=returnFocus;
+        FrameLayout overlayBox=new FrameLayout(this);
+        overlayBox.setBackgroundColor(0xa0050912);
+        overlayBox.setOnClickListener(v->closeModal());
+        LinearLayout card=new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(box(0xf5111924,MINT,14,1));
+        card.setPadding(dp(16),dp(14),dp(16),dp(14));
+        card.setOnClickListener(v->{});
+        LinearLayout header=row();
+        TextView head=text("Mağaza filtresi",17,INK);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        head.setPadding(dp(4),dp(2),dp(4),dp(2));
+        header.addView(head,new LinearLayout.LayoutParams(0,-2,1));
+        TextView closeX=text("×",20,SOFT);
+        closeX.setTypeface(Typeface.DEFAULT_BOLD);
+        closeX.setGravity(Gravity.CENTER);
+        closeX.setBackground(box(0xff182435,BORDER,8));
+        closeX.setPadding(dp(10),dp(2),dp(10),dp(2));
+        closeX.setOnClickListener(v->closeModal());
+        header.addView(closeX);
+        card.addView(header);
+        TextView sub=text("Tek veya birden fazla mağaza seç",12,MUTED);
+        sub.setPadding(dp(4),0,dp(4),dp(8));
+        card.addView(sub);
+        ScrollView sc=new ScrollView(this);
+        LinearLayout listBox=new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        int totalCount=src!=null?src.size():0;
+        Button[] applyRef=new Button[1];
+        Runnable updateApplyLabel=()->{
+            if(applyRef[0]!=null){
+                applyRef[0].setText(storeFilters.isEmpty()?"Uygula":"Uygula ("+storeFilters.size()+")");
+            }
+        };
+        Button allBtn=chipButton((storeFilters.isEmpty()?"✓  ":"")+"Tümü   ("+totalCount+")",storeFilters.isEmpty(),()->{
+            storeFilters.clear();
+            positions[tab]=0;
+            closeModal();
+            if(src!=null)show(src,false);
+            else if(filterChip!=null){filterChip.setText("Mağaza: Tümü ▾");styleChip(filterChip,false);}
+        });
+        allBtn.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+        allBtn.setPadding(dp(14),dp(8),dp(14),dp(8));
+        allBtn.setMinHeight(dp(42));allBtn.setMinimumHeight(dp(42));
+        allBtn.setTextSize(14);
+        listBox.addView(allBtn,new LinearLayout.LayoutParams(-1,-2));
+        Button firstActive=storeFilters.isEmpty()?allBtn:null;
+        for(String st:stores){
+            int cnt=0;
+            if(src!=null)for(JSONObject obj:src){
+                for(String gs:gameStores(obj))if(gs.equalsIgnoreCase(st)){cnt++;break;}
+            }
+            final int countVal=cnt;
+            boolean active=false;
+            for(String f:storeFilters)if(f.equalsIgnoreCase(st)){active=true;break;}
+            Button[] btnRef=new Button[1];
+            Button b=chipButton((active?"☑  ":"☐  ")+st+"   ("+countVal+")",active,()->{
+                int found=-1;
+                for(int i=0;i<storeFilters.size();i++)if(storeFilters.get(i).equalsIgnoreCase(st)){found=i;break;}
+                boolean nowOn;
+                if(found>=0){storeFilters.remove(found);nowOn=false;}
+                else{storeFilters.add(st);nowOn=true;}
+                btnRef[0].setText((nowOn?"☑  ":"☐  ")+st+"   ("+countVal+")");
+                styleChip(btnRef[0],nowOn);
+                allBtn.setText((storeFilters.isEmpty()?"✓  ":"")+"Tümü   ("+totalCount+")");
+                styleChip(allBtn,storeFilters.isEmpty());
+                updateApplyLabel.run();
+                positions[tab]=0;
+                if(src!=null)show(src,false);
+                else if(filterChip!=null){filterChip.setText("Mağaza: "+storeFilterLabel(storeFilters)+" ▾");styleChip(filterChip,!storeFilters.isEmpty());}
+            });
+            btnRef[0]=b;
+            b.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);
+            b.setPadding(dp(14),dp(8),dp(14),dp(8));
+            b.setMinHeight(dp(42));b.setMinimumHeight(dp(42));
+            b.setTextSize(14);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+            lp.topMargin=dp(6);
+            listBox.addView(b,lp);
+            if(active && firstActive==null)firstActive=b;
+        }
+        sc.addView(listBox);
+        int rowCount=stores.size()+1;
+        int maxH=Math.min(dp(300),Math.round(getResources().getDisplayMetrics().heightPixels*0.52f));
+        int estH=rowCount*dp(48);
+        card.addView(sc,new LinearLayout.LayoutParams(-1,Math.min(maxH,Math.max(dp(48),estH))));
+        LinearLayout actions=row();
+        LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-1,-2);
+        ap.topMargin=dp(10);
+        Button clearBtn=button("Temizle",()->{
+            storeFilters.clear();
+            positions[tab]=0;
+            closeModal();
+            if(src!=null)show(src,false);
+            else if(filterChip!=null){filterChip.setText("Mağaza: Tümü ▾");styleChip(filterChip,false);}
+        });
+        Button applyBtn=primaryButton(storeFilters.isEmpty()?"Uygula":"Uygula ("+storeFilters.size()+")",this::closeModal);
+        applyRef[0]=applyBtn;
+        cell(actions,clearBtn);
+        cell(actions,applyBtn);
+        card.addView(actions,ap);
+        int width=Math.min(dp(360),getResources().getDisplayMetrics().widthPixels-dp(32));
+        FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(width,-2,Gravity.CENTER);
+        overlayBox.addView(card,cp);
+        modal=overlayBox;
+        modalCard=card;
+        root.addView(overlayBox,-1,-1);
+        overlayBox.bringToFront();
+        setUiFocus(firstActive!=null?firstActive:allBtn);
     }
     private void showPickerModal(String title,String[] labels,String[] counts,int selectedIndex,java.util.function.IntConsumer onPick,View returnFocus){
         modalReturnFocus=null;

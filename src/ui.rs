@@ -766,9 +766,9 @@ fn draw_settings_panels(a: &App, t: &Theme) {
             }
             bordered(Rect(292., 554., 776., 94.), 10., CARD, BORDER, 1.);
             let fallback = [
+                "• Gerçek mağaza algılama ve tek/çoklu seçim mağaza filtresi".to_owned(),
                 "• Canlı GitHub değişiklik günlüğü (yeni sürüm ve Hakkında ekranında)".to_owned(),
-                "• PS4 v01.19 oturum sonlandırma, oyun değiştirme ve drift koruması".to_owned(),
-                "• Oyun içi 3 kademeli performans paneli (F3 / Start+L1) ve fare modu".to_owned(),
+                "• PS4 v01.20 oturum sonlandırma, oyun değiştirme ve drift koruması".to_owned(),
             ];
             let (title, is_new, lines): (String, bool, &[String]) =
                 if let Some(info) = a.updater.available().filter(|i| !i.notes.is_empty()) {
@@ -784,7 +784,7 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                         &entry.lines,
                     )
                 } else {
-                    ("Değişiklik Günlüğü (v0.1.17)".to_owned(), false, &fallback)
+                    ("Değişiklik Günlüğü (v0.1.18)".to_owned(), false, &fallback)
                 };
             label(
                 t.bold,
@@ -863,14 +863,18 @@ fn draw_picker_modal(a: &App, t: &Theme) {
     let Some(kind) = a.picker else { return };
     let items = a.picker_items(kind);
     let total = items.len();
-    let (r, visible) = crate::picker_rect(total);
+    let is_filter = kind == crate::Picker::Filter;
+    let (r, visible) = crate::picker_rect(total, is_filter);
     unsafe { DrawRectangle(0, 0, 1120, 700, 0xaa04070d) }
     bordered(r, 14., CARD, MINT, 1.8);
     let title = match kind {
-        crate::Picker::Sort => "Sıralama seç",
-        crate::Picker::Filter => "Mağaza filtresi",
+        crate::Picker::Sort => "Sıralama seç".to_owned(),
+        crate::Picker::Filter if !a.store_filters.is_empty() => {
+            format!("Mağaza filtresi ({} seçili)", a.store_filters.len())
+        }
+        crate::Picker::Filter => "Mağaza filtresi".to_owned(),
     };
-    label(t.bold, title, r.0 + 22., r.1 + 19., 21., WHITE);
+    label(t.bold, &title, r.0 + 22., r.1 + 19., 21., WHITE);
     if total > visible {
         let range = format!(
             "{}–{} / {}",
@@ -910,7 +914,20 @@ fn draw_picker_modal(a: &App, t: &Theme) {
             },
             if focused { 1.8 } else { 1. },
         );
-        let mark_inset = if *active {
+        let mark_inset = if is_filter && idx > 0 {
+            let cb = Rect(rr.0 + 12., rr.1 + 12., 20., 20.);
+            bordered(
+                cb,
+                5.,
+                if *active { ACCENT_BG } else { 0x0c131c },
+                if *active { MINT } else { 0x3b4f69 },
+                1.4,
+            );
+            if *active {
+                label(t.bold, "✓", cb.0 + 3., cb.1 + 1., 15., MINT);
+            }
+            42.
+        } else if *active {
             label(t.bold, "✓", rr.0 + 14., rr.1 + 12., 18., MINT);
             36.
         } else {
@@ -948,20 +965,40 @@ fn draw_picker_modal(a: &App, t: &Theme) {
             );
         }
     }
-    let hint = if a.gamepad {
-        "D-pad Gez  •  A Seç  •  B Kapat"
+    if is_filter {
+        let hint = if a.gamepad {
+            "A: Seç/Kaldır  •  B: Uygula"
+        } else {
+            "Enter/Tık: Seç/Kaldır  •  Esc: Uygula"
+        };
+        label(t.regular, hint, r.0 + 20., r.1 + r.3 - 38., 13., MUTED);
+        let apply = crate::picker_apply_rect(r);
+        bordered(apply, 8., ACCENT_BG, MINT, 1.5);
+        let al = "Uygula";
+        label(
+            t.bold,
+            al,
+            apply.0 + (apply.2 - width(t.bold, al, 14.5)) / 2.,
+            apply.1 + 9.,
+            14.5,
+            MINT,
+        );
     } else {
-        "Yukarı/Aşağı Gez  •  Enter Seç  •  Esc Kapat"
-    };
-    let hw = width(t.regular, hint, 13.5);
-    label(
-        t.regular,
-        hint,
-        r.0 + (r.2 - hw) / 2.,
-        r.1 + r.3 - 30.,
-        13.5,
-        MUTED,
-    );
+        let hint = if a.gamepad {
+            "D-pad Gez  •  A Seç  •  B Kapat"
+        } else {
+            "Yukarı/Aşağı Gez  •  Enter Seç  •  Esc Kapat"
+        };
+        let hw = width(t.regular, hint, 13.5);
+        label(
+            t.regular,
+            hint,
+            r.0 + (r.2 - hw) / 2.,
+            r.1 + r.3 - 30.,
+            13.5,
+            MUTED,
+        );
+    }
 }
 
 pub fn fit(font: Font, text: &str, size: f32, max: f32) -> String {

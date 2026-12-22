@@ -20,7 +20,7 @@ mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.17";
+const VERSION: &str = "0.1.18";
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;
@@ -146,7 +146,7 @@ struct App {
     compact_cards: bool,
     reset_confirm: bool,
     sort_mode: usize,
-    store_filter: String,
+    store_filters: Vec<String>,
     picker: Option<Picker>,
     picker_idx: usize,
     picker_scroll: usize,
@@ -188,7 +188,7 @@ impl Default for App {
             compact_cards: false,
             reset_confirm: false,
             sort_mode: 0,
-            store_filter: String::new(),
+            store_filters: Vec::new(),
             picker: None,
             picker_idx: 0,
             picker_scroll: 0,
@@ -362,7 +362,7 @@ impl App {
         self.account.details = None;
         self.reset_confirm = false;
         self.picker = None;
-        self.store_filter.clear();
+        self.store_filters.clear();
         self.fav_only = false;
         self.page = n;
         if n <= INSTALL {
@@ -620,11 +620,22 @@ pub(crate) enum Picker {
     Filter,
 }
 pub(crate) const PICKER_VISIBLE: usize = 7;
-pub(crate) fn picker_rect(count: usize) -> (Rect, usize) {
+pub(crate) fn picker_rect(count: usize, is_filter: bool) -> (Rect, usize) {
     let visible = count.clamp(1, PICKER_VISIBLE);
-    let w = 420.;
-    let h = 64. + visible as f32 * 44. + visible.saturating_sub(1) as f32 * 6. + 46.;
+    let w = 440.;
+    let extra = if is_filter { 48. } else { 0. };
+    let h = 64. + visible as f32 * 44. + visible.saturating_sub(1) as f32 * 6. + 46. + extra;
     (Rect((1120. - w) / 2., (700. - h) / 2., w, h), visible)
+}
+pub(crate) fn picker_apply_rect(r: Rect) -> Rect {
+    Rect(r.0 + r.2 - 126., r.1 + r.3 - 48., 108., 34.)
+}
+fn store_filter_label(filters: &[String]) -> String {
+    match filters.len() {
+        0 => "Tümü".to_owned(),
+        1 => filters[0].clone(),
+        n => format!("{n} mağaza"),
+    }
 }
 impl App {
     pub(crate) fn picker_items(&self, kind: Picker) -> Vec<(String, String, bool)> {
@@ -639,14 +650,17 @@ impl App {
                 let mut out = vec![(
                     "Tümü".to_owned(),
                     games.len().to_string(),
-                    self.store_filter.is_empty(),
+                    self.store_filters.is_empty(),
                 )];
                 for store in available_stores(games) {
                     let n = games
                         .iter()
-                        .filter(|g| g.store.trim().eq_ignore_ascii_case(&store))
+                        .filter(|g| g.stores().iter().any(|s| s.eq_ignore_ascii_case(&store)))
                         .count();
-                    let active = self.store_filter.eq_ignore_ascii_case(&store);
+                    let active = self
+                        .store_filters
+                        .iter()
+                        .any(|f| f.eq_ignore_ascii_case(&store));
                     out.push((store, n.to_string(), active));
                 }
                 out
@@ -677,21 +691,28 @@ impl App {
         }
     }
     fn apply_picker(&mut self) {
-        let Some(kind) = self.picker.take() else { return };
+        let Some(kind) = self.picker else { return };
         match kind {
             Picker::Sort => {
                 self.sort_mode = self.picker_idx.min(SORT_MODES.len() - 1);
+                self.picker = None;
             }
             Picker::Filter => {
                 let items = self.picker_items(Picker::Filter);
-                self.store_filter = if self.picker_idx == 0 {
-                    String::new()
-                } else {
-                    items
-                        .get(self.picker_idx)
-                        .map(|(name, _, _)| name.clone())
-                        .unwrap_or_default()
-                };
+                if self.picker_idx == 0 {
+                    self.store_filters.clear();
+                    self.picker = None;
+                } else if let Some((name, _, _)) = items.get(self.picker_idx) {
+                    if let Some(pos) = self
+                        .store_filters
+                        .iter()
+                        .position(|f| f.eq_ignore_ascii_case(name))
+                    {
+                        self.store_filters.remove(pos);
+                    } else {
+                        self.store_filters.push(name.clone());
+                    }
+                }
             }
         }
         self.offset = 0;
@@ -700,9 +721,10 @@ impl App {
 fn available_stores(games: &[account::Game]) -> Vec<String> {
     let mut stores: Vec<String> = vec![];
     for g in games {
-        let s = g.store.trim();
-        if !s.is_empty() && !stores.iter().any(|old| old.eq_ignore_ascii_case(s)) {
-            stores.push(s.to_owned());
+        for s in g.stores() {
+            if !stores.iter().any(|old| old.eq_ignore_ascii_case(&s)) {
+                stores.push(s);
+            }
         }
     }
     stores.sort_by_key(|s| s.to_ascii_lowercase());
@@ -711,17 +733,21 @@ fn available_stores(games: &[account::Game]) -> Vec<String> {
 fn filtered_indices(
     games: &[account::Game],
     sort_mode: usize,
-    store_filter: &str,
+    store_filters: &[String],
     fav_only: bool,
     favorites: &std::collections::HashSet<u64>,
 ) -> Vec<usize> {
-    let f = store_filter.trim();
     let mut idx: Vec<usize> = games
         .iter()
         .enumerate()
         .filter(|(_, g)| {
-            (f.is_empty() || g.store.trim().eq_ignore_ascii_case(f))
-                && (!fav_only || g.id.is_some_and(|id| favorites.contains(&id)))
+            let store_ok = store_filters.is_empty() || {
+                let gs = g.stores();
+                store_filters
+                    .iter()
+                    .any(|f| gs.iter().any(|s| s.eq_ignore_ascii_case(f)))
+            };
+            store_ok && (!fav_only || g.id.is_some_and(|id| favorites.contains(&id)))
         })
         .map(|(i, _)| i)
         .collect();
@@ -892,18 +918,14 @@ fn layout(a: &mut App) -> Vec<Button> {
                 }
                 let view = a.account.view(a.page);
                 let stores = available_stores(view.games);
-                if !a.store_filter.is_empty()
-                    && !stores.is_empty()
-                    && !stores
-                        .iter()
-                        .any(|s| s.eq_ignore_ascii_case(&a.store_filter))
-                {
-                    a.store_filter.clear();
+                if !a.store_filters.is_empty() && !stores.is_empty() {
+                    a.store_filters
+                        .retain(|f| stores.iter().any(|s| s.eq_ignore_ascii_case(f)));
                 }
                 let indices = filtered_indices(
                     view.games,
                     a.sort_mode,
-                    &a.store_filter,
+                    &a.store_filters,
                     a.fav_only,
                     &a.favorites,
                 );
@@ -936,16 +958,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                     96.,
                     194.,
                     34.,
-                    format!(
-                        "Mağaza: {} ▾",
-                        if a.store_filter.is_empty() {
-                            "Tümü"
-                        } else {
-                            &a.store_filter
-                        }
-                    ),
+                    format!("Mağaza: {} ▾", store_filter_label(&a.store_filters)),
                     Action::CycleFilter,
-                    !a.store_filter.is_empty(),
+                    !a.store_filters.is_empty(),
                 );
                 push(
                     688.,
@@ -1402,7 +1417,7 @@ fn paint_library(a: &App, t: &ui::Theme) {
     let indices = filtered_indices(
         raw_list,
         a.sort_mode,
-        &a.store_filter,
+        &a.store_filters,
         a.fav_only,
         &a.favorites,
     );
@@ -1412,7 +1427,7 @@ fn paint_library(a: &App, t: &ui::Theme) {
         "Eşitleme durdu".to_owned()
     } else {
         let age = account.age;
-        if !a.store_filter.is_empty() || a.fav_only {
+        if !a.store_filters.is_empty() || a.fav_only {
             format!("{} / {} oyun  •  {} sn önce", indices.len(), raw_list.len(), age)
         } else {
             format!(
@@ -1444,7 +1459,7 @@ fn paint_library(a: &App, t: &ui::Theme) {
                 "Henüz favori oyun yok",
                 "Bir oyunun ayrıntı ekranından favorilere ekleyebilirsin.",
             )
-        } else if !a.store_filter.is_empty() {
+        } else if !a.store_filters.is_empty() {
             (
                 "Filtreyle eşleşen oyun yok",
                 "Mağaza filtresini değiştirmek için Filtre butonuna bas.",
@@ -1840,9 +1855,16 @@ fn main() -> std::io::Result<()> {
                 picker_event = true;
                 let items = a.picker_items(kind);
                 let total = items.len();
-                let (mrect, visible) = picker_rect(total);
+                let is_filter = kind == Picker::Filter;
+                let (mrect, visible) = picker_rect(total, is_filter);
+                let apply_btn = picker_apply_rect(mrect);
                 let mx = (mouse.0 - offset.0) / z;
                 let my = (mouse.1 - offset.1) / z;
+                let hit_apply = is_filter
+                    && mx >= apply_btn.0
+                    && mx < apply_btn.0 + apply_btn.2
+                    && my >= apply_btn.1
+                    && my < apply_btn.1 + apply_btn.3;
                 let row_hit = (0..visible).find(|&r| {
                     let ry = mrect.1 + 64. + r as f32 * 50.;
                     mx >= mrect.0 + 18.
@@ -1878,7 +1900,9 @@ fn main() -> std::io::Result<()> {
                 if pressed(256, 6) || IsMouseButtonPressed(1) {
                     a.picker = None;
                 } else if click {
-                    if let Some(r) = row_hit {
+                    if hit_apply {
+                        a.picker = None;
+                    } else if let Some(r) = row_hit {
                         a.picker_idx = (a.picker_scroll + r).min(total.saturating_sub(1));
                         a.apply_picker();
                     } else if mx < mrect.0
@@ -2233,18 +2257,37 @@ fn sort_and_filter_games() {
     let list = vec![
         g(1, "Zelda", "Epic"),
         g(2, "Apex", "Steam"),
-        g(3, "cyberpunk", "steam"),
+        g(3, "cyberpunk", "steam, rockstar"),
     ];
-    assert_eq!(available_stores(&list), vec!["Epic", "Steam"]);
+    let stores = available_stores(&list);
+    assert_eq!(stores, vec!["Epic Games", "Rockstar Games Launcher", "Steam"]);
+    assert!(!stores.iter().any(|s| s.eq_ignore_ascii_case("GOG")));
     let empty = std::collections::HashSet::new();
-    assert_eq!(filtered_indices(&list, 0, "", false, &empty), vec![0, 1, 2]);
-    assert_eq!(filtered_indices(&list, 1, "", false, &empty), vec![1, 2, 0]);
-    assert_eq!(filtered_indices(&list, 2, "", false, &empty), vec![0, 2, 1]);
-    assert_eq!(filtered_indices(&list, 1, "Steam", false, &empty), vec![1, 2]);
-    assert_eq!(filtered_indices(&list, 0, "EPIC", false, &empty), vec![0]);
+    let no_filter: Vec<String> = Vec::new();
+    assert_eq!(filtered_indices(&list, 0, &no_filter, false, &empty), vec![0, 1, 2]);
+    assert_eq!(filtered_indices(&list, 1, &no_filter, false, &empty), vec![1, 2, 0]);
+    assert_eq!(filtered_indices(&list, 2, &no_filter, false, &empty), vec![0, 2, 1]);
+    assert_eq!(
+        filtered_indices(&list, 1, &[String::from("Steam")], false, &empty),
+        vec![1, 2]
+    );
+    assert_eq!(
+        filtered_indices(&list, 0, &[String::from("EPIC GAMES")], false, &empty),
+        vec![0]
+    );
+    assert_eq!(
+        filtered_indices(
+            &list,
+            0,
+            &[String::from("Epic Games"), String::from("Rockstar Games Launcher")],
+            false,
+            &empty
+        ),
+        vec![0, 2]
+    );
     let mut favs = std::collections::HashSet::new();
     favs.insert(3);
-    assert_eq!(filtered_indices(&list, 0, "", true, &favs), vec![2]);
+    assert_eq!(filtered_indices(&list, 0, &no_filter, true, &favs), vec![2]);
 }
 #[test]
 fn favorites_and_boosteroid_stream_prefs_round_trip() {
@@ -2312,7 +2355,7 @@ fn picker_modal_selects_sort_and_store_and_cancels() {
     let sample = vec![
         account::Game { id: Some(1), name: "Zelda".into(), store: "Epic".into(), ..Default::default() },
         account::Game { id: Some(2), name: "Apex".into(), store: "Steam".into(), ..Default::default() },
-        account::Game { id: Some(3), name: "Baldur".into(), store: "Steam".into(), ..Default::default() },
+        account::Game { id: Some(3), name: "GTA V".into(), store: "Rockstar".into(), ..Default::default() },
     ];
     let mut a = App::default();
     a.account = account::Account::test_connected(sample);
@@ -2328,14 +2371,27 @@ fn picker_modal_selects_sort_and_store_and_cancels() {
     a.act(Action::CycleFilter);
     assert_eq!(a.picker, Some(Picker::Filter));
     let items = a.picker_items(Picker::Filter);
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     assert_eq!((items[0].0.as_str(), items[0].1.as_str(), items[0].2), ("Tümü", "3", true));
-    assert_eq!((items[2].0.as_str(), items[2].1.as_str()), ("Steam", "2"));
+    assert_eq!((items[2].0.as_str(), items[2].1.as_str()), ("Rockstar Games Launcher", "1"));
+    assert_eq!((items[3].0.as_str(), items[3].1.as_str()), ("Steam", "1"));
+    // Multi-select: toggle Steam and Rockstar while keeping modal open.
+    a.picker_idx = 3;
+    a.apply_picker();
+    assert_eq!(a.picker, Some(Picker::Filter));
+    assert_eq!(a.store_filters, vec!["Steam"]);
     a.picker_idx = 2;
     a.apply_picker();
-    assert_eq!(a.store_filter, "Steam");
-    a.act(Action::CycleFilter);
-    assert_eq!(a.picker_idx, 2);
-    a.picker = None;
-    assert_eq!(a.store_filter, "Steam");
+    assert_eq!(a.store_filters, vec!["Steam", "Rockstar Games Launcher"]);
+    assert_eq!(store_filter_label(&a.store_filters), "2 mağaza");
+    // Toggle Steam back off.
+    a.picker_idx = 3;
+    a.apply_picker();
+    assert_eq!(a.store_filters, vec!["Rockstar Games Launcher"]);
+    assert_eq!(store_filter_label(&a.store_filters), "Rockstar Games Launcher");
+    // Selecting Tümü clears all and closes modal.
+    a.picker_idx = 0;
+    a.apply_picker();
+    assert!(a.store_filters.is_empty());
+    assert_eq!(a.picker, None);
 }

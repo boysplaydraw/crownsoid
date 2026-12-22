@@ -507,14 +507,25 @@ public class ProtocolTest {
         java.util.List<org.json.JSONObject> src=java.util.Arrays.asList(
             obj("name","Zelda","store","Epic"),
             obj("name","Apex","platform",obj("name","Steam")),
-            obj("name","Işık","store","steam"));
-        assertEquals(java.util.Arrays.asList("Epic","Steam"),MainActivity.collectStores(src));
+            obj("name","Işık","stores",new JSONArray().put(obj("name","steam")).put(obj("name","Rockstar"))),
+            obj("name","GTA IV (Rockstar)","genres",new JSONArray().put("Action")),
+            obj("name","FC 25","launcher",obj("slug","ea-app")),
+            obj("name","Fortnite","storeIcon","https://cdn.example.com/epic-games.svg"));
+        java.util.List<String> stores=MainActivity.collectStores(src);
+        assertEquals(java.util.Arrays.asList("EA App","Epic Games","Rockstar Games Launcher","Steam"),stores);
+        assertFalse(stores.contains("GOG"));
         assertEquals("Zelda",MainActivity.filterAndSortGames(src,"","",0).get(0).optString("name"));
         assertEquals("Apex",MainActivity.filterAndSortGames(src,"","",1).get(0).optString("name"));
         assertEquals("Zelda",MainActivity.filterAndSortGames(src,"","",2).get(0).optString("name"));
         assertEquals(2,MainActivity.filterAndSortGames(src,"","Steam",1).size());
         assertEquals(1,MainActivity.filterAndSortGames(src,"isik","steam",0).size());
-        assertEquals(0,MainActivity.filterAndSortGames(src,"isik","epic",0).size());
+        assertEquals(0,MainActivity.filterAndSortGames(src,"isik","Epic Games",0).size());
+        // Multi-select: Steam + Rockstar Games Launcher -> Apex, Işık, GTA IV (Rockstar)
+        java.util.List<String> multi=java.util.Arrays.asList("Steam","Rockstar Games Launcher");
+        assertEquals(3,MainActivity.filterAndSortGames(src,"",multi,0).size());
+        assertEquals("2 mağaza",MainActivity.storeFilterLabel(multi));
+        assertEquals("Steam",MainActivity.storeFilterLabel(java.util.Collections.singletonList("Steam")));
+        assertEquals("Tümü",MainActivity.storeFilterLabel(java.util.Collections.emptyList()));
     }
     @Test public void codecDiagnosticsAndSessionLogSanitization(){
         assertTrue(CodecDiagnostics.isHardwareName("c2.qti.avc.decoder"));

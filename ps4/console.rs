@@ -137,7 +137,7 @@ struct State {
     settings_bar: bool,
     reset_confirm: bool,
     sort_mode: u8,
-    store_filter: String,
+    store_filters: Vec<String>,
     lib_bar: Option<usize>,
     fav_only: bool,
     picker: Option<u8>,
@@ -209,7 +209,7 @@ impl Default for State {
             settings_bar: false,
             reset_confirm: false,
             sort_mode: 0,
-            store_filter: String::new(),
+            store_filters: Vec::new(),
             lib_bar: None,
             fav_only: false,
             picker: None,
@@ -237,13 +237,13 @@ impl Default for State {
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
             changelog: vec![ChangelogEntry {
-                tag: String::from("v0.1.17"),
+                tag: String::from("v0.1.18"),
                 lines: vec![
+                    String::from("• Gerçek Boosteroid mağaza algılama (desteklenmeyen mağazalar listelenmez)"),
+                    String::from("• Tek ve çoklu seçim mağaza filtresi (Çarpı: Seç/Kaldır, Üçgen: Temizle)"),
                     String::from("• Canlı GitHub değişiklik günlüğü (yeni sürümde ve Hakkında ekranında)"),
-                    String::from("• PS4 oturum sonlandırma ve oyun değiştirme (GTA 4 -> başka oyun) düzeltmesi"),
-                    String::from("• Kapatma sırasında canlı 'OTURUM KAPATILIYOR' ekranı"),
+                    String::from("• Oturum sonlandırma ve oyun değiştirme (GTA 4 -> başka oyun) düzeltmesi"),
                     String::from("• Sol analog kayması koruması: menüde D-pad ve Çok Geniş (34) ölü bölge"),
-                    String::from("• Oyun içi performans paneli (OPTIONS+L1) ve sembol katmanlı klavye"),
                 ],
             }],
             update_checked: false,
@@ -302,7 +302,7 @@ impl State {
         self.lib_bar = None;
         self.picker = None;
         self.picker_idx = 0;
-        self.store_filter.clear();
+        self.store_filters.clear();
         self.fav_only = false;
         self.tab = tab;
         self.details = None;
@@ -376,12 +376,20 @@ impl State {
         }
         self.worker = Some((self.epoch, r));
     }
+    fn store_filter_label(&self) -> String {
+        match self.store_filters.len() {
+            0 => String::from("Tümü"),
+            1 => self.store_filters[0].clone(),
+            n => format!("{n} mağaza"),
+        }
+    }
     fn available_stores(&self) -> Vec<String> {
         let mut stores: Vec<String> = Vec::new();
         for g in &self.games {
-            let s = g.store.trim();
-            if !s.is_empty() && !stores.iter().any(|old| old.eq_ignore_ascii_case(s)) {
-                stores.push(s.into());
+            for s in split_stores(&g.store) {
+                if !stores.iter().any(|old| old.eq_ignore_ascii_case(&s)) {
+                    stores.push(s);
+                }
             }
         }
         stores.sort_by_key(|s| s.to_ascii_lowercase());
@@ -395,15 +403,17 @@ impl State {
     fn cycle_filter(&mut self) {
         let stores = self.available_stores();
         if stores.is_empty() {
-            self.store_filter.clear();
-        } else if self.store_filter.is_empty() {
-            self.store_filter = stores[0].clone();
+            self.store_filters.clear();
+        } else if self.store_filters.is_empty() {
+            self.store_filters.push(stores[0].clone());
         } else {
-            let pos = stores.iter().position(|s| s.eq_ignore_ascii_case(&self.store_filter));
-            self.store_filter = match pos {
-                Some(i) if i + 1 < stores.len() => stores[i + 1].clone(),
-                _ => String::new(),
-            };
+            let pos = stores.iter().position(|s| s.eq_ignore_ascii_case(&self.store_filters[0]));
+            self.store_filters.clear();
+            if let Some(i) = pos {
+                if i + 1 < stores.len() {
+                    self.store_filters.push(stores[i + 1].clone());
+                }
+            }
         }
         self.index = 0;
         self.redraw = true;
@@ -416,10 +426,12 @@ impl State {
                 .map(|(i, s)| ((*s).into(), 0, i == self.sort_mode as usize))
                 .collect()
         } else {
-            let mut out = vec![(String::from("Tümü"), self.games.len(), self.store_filter.is_empty())];
+            let mut out = vec![(String::from("Tümü"), self.games.len(), self.store_filters.is_empty())];
             for store in self.available_stores() {
-                let n = self.games.iter().filter(|g| g.store.trim().eq_ignore_ascii_case(&store)).count();
-                let active = self.store_filter.eq_ignore_ascii_case(&store);
+                let n = self.games.iter().filter(|g| {
+                    split_stores(&g.store).iter().any(|s| s.eq_ignore_ascii_case(&store))
+                }).count();
+                let active = self.store_filters.iter().any(|f| f.eq_ignore_ascii_case(&store));
                 out.push((store, n, active));
             }
             out
@@ -447,15 +459,23 @@ impl State {
             0 => {
                 if kind == 0 {
                     self.sort_mode = (self.picker_idx % 3) as u8;
-                } else {
-                    self.store_filter = if self.picker_idx == 0 {
-                        String::new()
+                    self.picker = None;
+                } else if self.picker_idx == 0 {
+                    self.store_filters.clear();
+                    self.picker = None;
+                } else if let Some((name, _, _)) = items.get(self.picker_idx) {
+                    if let Some(pos) = self.store_filters.iter().position(|f| f.eq_ignore_ascii_case(name)) {
+                        self.store_filters.remove(pos);
                     } else {
-                        items.get(self.picker_idx).map(|(s, _, _)| s.clone()).unwrap_or_default()
-                    };
+                        self.store_filters.push(name.clone());
+                    }
                 }
                 self.index = 0;
-                self.picker = None;
+                self.redraw = true;
+            }
+            3 if kind == 1 => {
+                self.store_filters.clear();
+                self.index = 0;
                 self.redraw = true;
             }
             1 => {
@@ -468,10 +488,13 @@ impl State {
     }
     fn visible_games(&self) -> Vec<&Game> {
         let q = normalized(&self.search);
-        let sf = self.store_filter.trim();
         let mut out: Vec<&Game> = self.games.iter().filter(|g| {
+            let store_ok = self.store_filters.is_empty() || {
+                let gs = split_stores(&g.store);
+                self.store_filters.iter().any(|f| gs.iter().any(|s| s.eq_ignore_ascii_case(f)))
+            };
             (q.is_empty() || matches_search(&g.title, &q))
-                && (sf.is_empty() || g.store.trim().eq_ignore_ascii_case(sf))
+                && store_ok
                 && (!self.fav_only || self.session.favorites.contains(&g.id))
         }).collect();
         match self.sort_mode {
@@ -712,7 +735,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.19)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.20)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -1868,7 +1891,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.19)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.20)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -1901,7 +1924,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.19"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.20"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2026,7 +2049,7 @@ impl State {
         let visible = self.visible_games();
         text(MAIN_X, 62, 50, true, 520, FG, title);
 
-        let count_lbl = if !self.store_filter.is_empty() {
+        let count_lbl = if !self.store_filters.is_empty() {
             format!("{} / {} oyun", visible.len(), self.games.len())
         } else {
             format!("{}{} oyun", visible.len(), if self.more { "+" } else { "" })
@@ -2053,10 +2076,10 @@ impl State {
         let filt_w = 240;
         let filt_x = fav_x - filt_w - 12;
         let filt_foc = self.lib_bar == Some(1);
-        let filt_on = !self.store_filter.is_empty();
+        let filt_on = !self.store_filters.is_empty();
         rbox(filt_x, 68, filt_w, 54, 14, if filt_foc || filt_on { MINT_BG } else { CARD }, 255);
         rborder(filt_x, 68, filt_w, 54, 14, if filt_foc || filt_on { MINT } else { BORDER }, 255);
-        let filt_lbl = format!("Mağaza: {} v", if self.store_filter.is_empty() { "Tümü" } else { &self.store_filter });
+        let filt_lbl = format!("Mağaza: {} v", self.store_filter_label());
         text(filt_x + 16, 83, 19, filt_on, filt_w - 32, if filt_foc || filt_on { MINT } else { DIM }, &filt_lbl);
 
         let sort_w = 220;
@@ -2094,7 +2117,7 @@ impl State {
                 30,
                 true,
                 FG,
-                if self.search.is_empty() && self.store_filter.is_empty() && !self.fav_only { "Oyun listesi bekleniyor" } else { "Eşleşen oyun bulunamadı" },
+                if self.search.is_empty() && self.store_filters.is_empty() && !self.fav_only { "Oyun listesi bekleniyor" } else { "Eşleşen oyun bulunamadı" },
             );
             text_center(
                 MAIN_X + MAIN_W / 2,
@@ -2102,7 +2125,7 @@ impl State {
                 22,
                 false,
                 DIM,
-                if self.search.is_empty() && self.store_filter.is_empty() && !self.fav_only { "Üçgen ile yenileyebilirsin." } else if self.fav_only { "Bir oyunun ayrıntı ekranından Üçgen ile favorilere ekleyebilirsin." } else { "Kare ile aramayı, R3 ile mağaza filtresini düzenleyebilirsin." },
+                if self.search.is_empty() && self.store_filters.is_empty() && !self.fav_only { "Üçgen ile yenileyebilirsin." } else if self.fav_only { "Bir oyunun ayrıntı ekranından Üçgen ile favorilere ekleyebilirsin." } else { "Kare ile aramayı, R3 ile mağaza filtresini düzenleyebilirsin." },
             );
             return;
         }
@@ -2306,7 +2329,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.19");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.20");
     }
 
     fn draw(&self) {
@@ -2468,8 +2491,14 @@ impl State {
         rbox(0, 0, 1920, 1080, 0, 0x04070d, 175);
         rbox(mx, my, mw, mh, 20, CARD, 255);
         rborder(mx, my, mw, mh, 20, MINT, 235);
-        let title = if kind == 0 { "Sıralama seç" } else { "Mağaza filtresi" };
-        text(mx + 34, my + 30, 34, true, 480, FG, title);
+        let title = if kind == 0 {
+            String::from("Sıralama seç")
+        } else if !self.store_filters.is_empty() {
+            format!("Mağaza filtresi ({} seçili)", self.store_filters.len())
+        } else {
+            String::from("Mağaza filtresi")
+        };
+        text(mx + 34, my + 30, 34, true, 520, FG, &title);
         let scroll = if self.picker_idx >= visible { self.picker_idx + 1 - visible } else { 0 };
         if total > visible {
             let range = format!("{}-{} / {}", scroll + 1, (scroll + visible).min(total), total);
@@ -2483,7 +2512,14 @@ impl State {
             let stroke = if focused { MINT } else if *active { 0x1f5950 } else { BORDER };
             rbox(mx + 28, ry, mw - 56, 60, 14, fill, 255);
             rborder(mx + 28, ry, mw - 56, 60, 14, stroke, 255);
-            let tx = if *active {
+            let tx = if kind == 1 && idx > 0 {
+                rbox(mx + 44, ry + 17, 26, 26, 6, if *active { MINT_BG } else { 0x0c131c }, 255);
+                rborder(mx + 44, ry + 17, 26, 26, 6, if *active { MINT } else { 0x3b4f69 }, 255);
+                if *active {
+                    dot(mx + 57, ry + 30, 6, MINT);
+                }
+                mx + 84
+            } else if *active {
                 dot(mx + 54, ry + 30, 7, MINT);
                 mx + 76
             } else {
@@ -2500,7 +2536,12 @@ impl State {
                 text_center(bx + bw / 2, ry + 18, 21, true, if focused || *active { MINT } else { DIM }, &badge);
             }
         }
-        text_center(mx + mw / 2, my + mh - 42, 20, false, MUTED, "Yukarı/Aşağı Gez   •   Çarpı Seç   •   Daire Kapat");
+        let hint = if kind == 1 {
+            "Yukarı/Aşağı Gez   •   Çarpı Seç/Kaldır   •   Üçgen Temizle   •   Daire Uygula"
+        } else {
+            "Yukarı/Aşağı Gez   •   Çarpı Seç   •   Daire Kapat"
+        };
+        text_center(mx + mw / 2, my + mh - 42, 19, false, MUTED, hint);
     }
 }
 

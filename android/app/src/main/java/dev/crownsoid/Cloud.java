@@ -212,6 +212,16 @@ final class Cloud {
                     String cover=Covers.find(outer);
                     if(!cover.isEmpty())g.put("coverUrl",cover);
                 }
+                if(outer!=null && outer!=g){
+                    for(String k:new String[]{"store","stores","storeName","store_name","storeTitle","gameStore","gameStores",
+                        "launcher","launchers","launcherName","platform","platforms","platformName","gamePlatform",
+                        "distribution","distributions","provider","providers","retailer","drm","client","vendor","marketplace",
+                        "storeIcon","store_icon","launcherIcon","platformIcon","icons","badges","tags","labels","slug"}){
+                        if((!g.has(k) || g.isNull(k)) && outer.has(k) && !outer.isNull(k)){
+                            g.put(k,outer.opt(k));
+                        }
+                    }
+                }
                 if(id(g)>0 && !title(g).isEmpty())results.put(id(g),g);
             }
             if(a.length()<50 || results.size()==before)break;

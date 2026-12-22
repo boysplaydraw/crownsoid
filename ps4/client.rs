@@ -327,6 +327,201 @@ fn find_cover_url(v:&Value)->String{
     }
     fallback.unwrap_or_default()
 }
+const STORE_KEYS_PS4: &[&str] = &[
+    "store","stores","storeName","store_name","storeTitle","store_title",
+    "gameStore","game_store","gameStores","game_stores","applicationStore","application_store",
+    "launcher","launchers","launcherName","launcher_name","platform","platforms",
+    "platformName","platform_name","gamePlatform","game_platform","distribution","distributions",
+    "provider","providers","retailer","retailers","drm","client","clients","vendor","marketplace",
+];
+const STORE_HINT_KEYS_PS4: &[&str] = &[
+    "storeIcon","store_icon","launcherIcon","launcher_icon","platformIcon","platform_icon",
+    "icons","badges","tags","labels",
+];
+fn match_known_store_exact(raw:&str)->Option<&'static str>{
+    let norm:String=raw.trim().to_ascii_lowercase().replace(['_','-']," ")
+        .split_whitespace().collect::<Vec<_>>().join(" ");
+    match norm.as_str(){
+        "steam"=>Some("Steam"),
+        "epic"|"epic games"|"epic games store"|"epicgames"|"egs"=>Some("Epic Games"),
+        "rockstar"|"rockstar games"|"rockstar launcher"|"rockstar games launcher"
+            |"rockstar social club"|"social club"|"rgl"=>Some("Rockstar Games Launcher"),
+        "ubisoft"|"ubisoft connect"|"ubisoft+"|"ubisoft plus"|"uplay"=>Some("Ubisoft Connect"),
+        "ea"|"ea app"|"ea play"|"eaapp"|"electronic arts"|"origin"=>Some("EA App"),
+        "xbox"|"xbox app"|"xbox game pass"|"xbox live"|"microsoft"|"microsoft store"
+            |"ms store"|"windows store"=>Some("Xbox"),
+        "battle.net"|"battlenet"|"battle net"|"blizzard"|"blizzard battle.net"=>Some("Battle.net"),
+        "wargaming"|"wargaming.net"|"wgc"=>Some("Wargaming"),
+        "riot"|"riot games"|"riot client"=>Some("Riot Games"),
+        "gog"|"gog.com"|"gog galaxy"=>Some("GOG"),
+        "standalone"=>Some("Standalone"),
+        _=>None,
+    }
+}
+fn has_ascii_word(haystack:&str,needle:&str)->bool{
+    let hb=haystack.as_bytes();let nb=needle.as_bytes();
+    if nb.is_empty() || hb.len()<nb.len(){return false}
+    let mut i=0;
+    while i+nb.len()<=hb.len(){
+        if &hb[i..i+nb.len()]==nb{
+            let left=i==0 || !hb[i-1].is_ascii_alphanumeric();
+            let right=i+nb.len()==hb.len() || !hb[i+nb.len()].is_ascii_alphanumeric();
+            if left && right{return true}
+        }
+        i+=1;
+    }
+    false
+}
+fn match_known_store_token(raw:&str)->Option<&'static str>{
+    if let Some(exact)=match_known_store_exact(raw){return Some(exact)}
+    let low=raw.trim().to_ascii_lowercase();
+    if low.is_empty(){return None}
+    for (pat,canon) in [
+        ("rockstar","Rockstar Games Launcher"),("social club","Rockstar Games Launcher"),
+        ("ubisoft","Ubisoft Connect"),("uplay","Ubisoft Connect"),
+        ("battle.net","Battle.net"),("battlenet","Battle.net"),("blizzard","Battle.net"),
+        ("wargaming","Wargaming"),("epicgames","Epic Games"),("epic games","Epic Games"),
+        ("epic","Epic Games"),("steam","Steam"),
+        ("ea-app","EA App"),("ea_app","EA App"),("eaapp","EA App"),("ea app","EA App"),
+        ("ea play","EA App"),("origin","EA App"),
+        ("microsoft store","Xbox"),("ms-store","Xbox"),("xbox","Xbox"),
+        ("riot","Riot Games"),("gog","GOG"),
+    ]{
+        if has_ascii_word(&low,pat){return Some(canon)}
+    }
+    None
+}
+fn canonical_store(raw:&str)->String{
+    let cleaned:String=raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty(){return String::new()}
+    if let Some(c)=match_known_store_exact(&cleaned){return String::from(c)}
+    let low=cleaned.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("//"){
+        return match_known_store_token(&low).map(String::from).unwrap_or_default();
+    }
+    if cleaned.bytes().all(|b|b.is_ascii_digit()){return String::new()}
+    cleaned
+}
+fn push_unique_store(out:&mut Vec<String>,candidate:String){
+    if !candidate.is_empty() && !out.iter().any(|old|old.eq_ignore_ascii_case(&candidate)){
+        out.push(candidate);
+    }
+}
+fn split_stores(raw:&str)->Vec<String>{
+    let mut out=Vec::new();
+    for part in raw.split([',',';','|']){
+        for piece in part.split(" / "){
+            push_unique_store(&mut out,canonical_store(piece));
+        }
+    }
+    out
+}
+fn collect_explicit_stores_ps4(v:&Value,out:&mut Vec<String>,depth:u8){
+    if depth>2 || out.len()>=12{return}
+    if let Some(s)=v.as_str(){
+        for item in split_stores(s){push_unique_store(out,item);}
+        return;
+    }
+    if let Some(arr)=v.as_array(){
+        for item in arr.iter().take(16){collect_explicit_stores_ps4(item,out,depth+1);}
+        return;
+    }
+    if let Some(obj)=v.as_object(){
+        let mut found=false;
+        for k in ["name","title","displayName","label","storeName","platformName","launcherName","slug","code","key"]{
+            if let Some(s)=obj.get(k).and_then(Value::as_str){
+                let items=split_stores(s);
+                if !items.is_empty(){
+                    found=true;
+                    for item in items{push_unique_store(out,item);}
+                    break;
+                }
+            }
+        }
+        if !found{
+            for k in ["icon","logo","image","url"]{
+                if let Some(s)=obj.get(k).and_then(Value::as_str){
+                    if let Some(known)=match_known_store_token(s){
+                        push_unique_store(out,String::from(known));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+fn collect_hint_stores_ps4(v:&Value,out:&mut Vec<String>,depth:u8){
+    if depth>2 || out.len()>=8{return}
+    if let Some(s)=v.as_str(){
+        if let Some(known)=match_known_store_token(s){push_unique_store(out,String::from(known));}
+        return;
+    }
+    if let Some(arr)=v.as_array(){
+        for item in arr.iter().take(16){collect_hint_stores_ps4(item,out,depth+1);}
+        return;
+    }
+    if let Some(obj)=v.as_object(){
+        for k in ["name","title","slug","icon","logo","image","url","label"]{
+            if let Some(child)=obj.get(k){collect_hint_stores_ps4(child,out,depth+1);}
+        }
+    }
+}
+fn stores_from_title_or_slug_ps4(title:&str,d:&Value,g:&Value,out:&mut Vec<String>){
+    for (open,close) in [('(',')'),('[',']')]{
+        let mut rest=title;
+        while let Some(i)=rest.find(open){
+            let after=&rest[i+1..];
+            let Some(j)=after.find(close) else {break};
+            let inner=&after[..j];
+            if let Some(known)=match_known_store_exact(inner).or_else(||match_known_store_token(inner)){
+                push_unique_store(out,String::from(known));
+            }
+            rest=&after[j+1..];
+        }
+    }
+    for sep in [" - "," | "]{
+        if let Some((_,tail))=title.rsplit_once(sep){
+            if let Some(known)=match_known_store_exact(tail){
+                push_unique_store(out,String::from(known));
+            }
+        }
+    }
+    if !out.is_empty(){return}
+    for src in [g,d]{
+        if let Some(slug)=src.get("slug").and_then(Value::as_str){
+            let low=slug.to_ascii_lowercase();
+            for (tok,canon) in [
+                ("rockstar","Rockstar Games Launcher"),("ubisoft","Ubisoft Connect"),
+                ("uplay","Ubisoft Connect"),("battlenet","Battle.net"),("battle-net","Battle.net"),
+                ("blizzard","Battle.net"),("wargaming","Wargaming"),("epic","Epic Games"),
+                ("steam","Steam"),("xbox","Xbox"),("origin","EA App"),
+                ("ea-app","EA App"),("ea_app","EA App"),("riot","Riot Games"),("gog","GOG"),
+            ]{
+                if has_ascii_word(&low,tok){push_unique_store(out,String::from(canon));}
+            }
+            if !out.is_empty(){break}
+        }
+    }
+}
+fn extract_game_stores(d:&Value,g:&Value,title:&str)->String{
+    let mut out=Vec::new();
+    for src in [g,d]{
+        for k in STORE_KEYS_PS4{
+            if let Some(child)=src.get(*k){collect_explicit_stores_ps4(child,&mut out,0);}
+        }
+    }
+    if out.is_empty(){
+        for src in [g,d]{
+            for k in STORE_HINT_KEYS_PS4{
+                if let Some(child)=src.get(*k){collect_hint_stores_ps4(child,&mut out,0);}
+            }
+        }
+    }
+    if out.is_empty(){
+        stores_from_title_or_slug_ps4(title,d,g,&mut out);
+    }
+    out.join(", ").chars().take(100).collect()
+}
 #[derive(Clone,Default)]
 struct Game {id:u64,title:String,store:String,description:String,cover:String}
 fn game(v:&Value)->Option<Game>{
@@ -335,10 +530,10 @@ fn game(v:&Value)->Option<Game>{
     let id=num(g,&["appId","applicationId","application_id","app_id","id","gameId"]);
     let title=field(g,&["name","title","displayName"]);
     if id==0 || title.is_empty(){return None}
-    let store=field(g,&["store","platform","storeName"]);
+    let store=extract_game_stores(d,g,title);
     let description=field(g,&["description","summary","shortDescription"]);
     let cover=find_cover_url(g);
-    Some(Game{id,title:title.chars().take(150).collect(),store:store.chars().take(40).collect(),
+    Some(Game{id,title:title.chars().take(150).collect(),store,
         description:description.chars().take(900).collect(),cover})
 }
 #[derive(Clone,Debug,PartialEq)]
@@ -407,7 +602,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.17";
+const PS4_RELEASE_VER:&str="0.1.18";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String,notes:Vec<String>}
 #[derive(Clone,Debug,PartialEq)]
@@ -703,5 +898,20 @@ mod tests {
         assert_eq!(log.len(),2);
         assert_eq!(log[0].tag,"v0.1.18");
         assert_eq!(log[1].tag,"v0.1.16");
+    }
+    #[test] fn store_extraction_multi_and_no_invented_stores(){
+        let multi=game(&json!({"id":1,"name":"RDR 2","stores":[{"name":"steam"},{"name":"Rockstar"}]})).unwrap();
+        assert_eq!(multi.store,"Steam, Rockstar Games Launcher");
+        assert_eq!(split_stores(&multi.store),vec!["Steam","Rockstar Games Launcher"]);
+        let launcher=game(&json!({"id":2,"name":"FC 25","launcher":{"slug":"ea-app"}})).unwrap();
+        assert_eq!(launcher.store,"EA App");
+        let icon=game(&json!({"id":3,"name":"Fortnite","storeIcon":"https://cdn.example.com/epic-games.svg"})).unwrap();
+        assert_eq!(icon.store,"Epic Games");
+        let title_fb=game(&json!({"id":4,"name":"GTA V (Rockstar)","genres":["Action"]})).unwrap();
+        assert_eq!(title_fb.store,"Rockstar Games Launcher");
+        let outer=game(&json!({"store":"uplay","application":{"id":5,"name":"AC"}})).unwrap();
+        assert_eq!(outer.store,"Ubisoft Connect");
+        let none=game(&json!({"id":6,"name":"Unknown","genres":["RPG"]})).unwrap();
+        assert!(none.store.is_empty());
     }
 }
