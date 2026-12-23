@@ -14,9 +14,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, rust_target: aarch64-apple-darwin, cmake_arch: arm64, label: arm64 }
-          - { arch: x86_64, rust_target: x86_64-apple-darwin, cmake_arch: x86_64, label: x64 }
-    runs-on: macos-15
+          - { runner: macos-15, arch: arm64, rust_target: aarch64-apple-darwin, cmake_arch: arm64, label: arm64 }
+          - { runner: macos-15-intel, arch: x86_64, rust_target: x86_64-apple-darwin, cmake_arch: x86_64, label: x64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust target
@@ -38,7 +38,6 @@ jobs:
           cmake --build "$RUNNER_TEMP/build" --parallel 4
           cmake --install "$RUNNER_TEMP/build"
       - name: Run unit tests
-        if: matrix.arch == 'arm64'
         env:
           RUSTFLAGS: -L native=${{ runner.temp }}/local/lib
           DYLD_LIBRARY_PATH: ${{ runner.temp }}/local/lib
