@@ -300,13 +300,13 @@ final class Cloud {
             if(!(v instanceof String))return null;
             String s=((String)v).trim().toUpperCase(Locale.ROOT);
             switch(s){
-                case "ACTIVE": case "PAID": case "VALID": case "ENABLED": case "SUBSCRIBED": case "SUCCEEDED":
+                case "ACTIVE": case "STATUS_ACTIVE": case "PAID": case "VALID": case "ENABLED": case "SUBSCRIBED": case "SUCCEEDED":
                     return new Object[]{Boolean.TRUE,"Aktif"};
-                case "TRIAL": case "TRIALING":
+                case "TRIAL": case "TRIALING": case "STATUS_TRIAL":
                     return new Object[]{Boolean.TRUE,"Deneme"};
-                case "CANCELLED": case "CANCELED":
+                case "CANCELLED": case "CANCELED": case "STATUS_CANCELLED": case "STATUS_CANCELED":
                     return new Object[]{Boolean.FALSE,"İptal Edildi"};
-                case "EXPIRED": case "ENDED": case "OVERDUE":
+                case "EXPIRED": case "ENDED": case "OVERDUE": case "STATUS_EXPIRED":
                     return new Object[]{Boolean.FALSE,"Süresi Doldu"};
                 case "INACTIVE": case "NONE": case "FREE": case "UNPAID": case "PAST_DUE": case "SUSPENDED": case "DISABLED":
                     return new Object[]{Boolean.FALSE,"Abonelik Yok"};
@@ -342,11 +342,11 @@ final class Cloud {
                     if(!s.isEmpty()){subscriptionPlan=s;break;}
                 }
                 if(subscriptionPlan.isEmpty()){
-                    for(String nested:new String[]{"plan","tariff","package","product"}){
+                    for(String nested:new String[]{"billingPlan","billing_plan","billingTariff","billing_tariff","plan","tariff","package","product"}){
                         Object sub=obj.opt(nested);
                         if(sub instanceof JSONObject){
                             JSONObject so=(JSONObject)sub;
-                            for(String k:new String[]{"name","title","displayName","label","slug"}){
+                            for(String k:new String[]{"title","name","displayName","label","description","slug"}){
                                 String s=cleanText(so.opt(k),64);
                                 if(!s.isEmpty()){subscriptionPlan=s;break;}
                             }
@@ -372,7 +372,7 @@ final class Cloud {
                     }
                 }
             }
-            for(String k:new String[]{"status","state","subscriptionStatus","subscription_status"}){
+            for(String k:new String[]{"status","state","statusCode","status_code","subscriptionStatus","subscription_status"}){
                 Object[] parsed=parseSubStatus(obj.opt(k));
                 if(parsed!=null){
                     if(subscriptionActive==null)subscriptionActive=(Boolean)parsed[0];
@@ -383,7 +383,9 @@ final class Cloud {
                 }
             }
             if(subscriptionUntil.isEmpty()){
-                for(String k:new String[]{"expiresAt","expires_at","endDate","end_date",
+                for(String k:new String[]{"nextPaymentDatetime","next_payment_datetime",
+                        "canceledDatetime","canceled_datetime",
+                        "expiresAt","expires_at","endDate","end_date",
                         "validUntil","valid_until","activeUntil","active_until",
                         "nextBillingDate","next_billing_date","renewalDate","renewal_date",
                         "periodEnd","period_end","expiredAt","expired_at"}){
@@ -407,7 +409,7 @@ final class Cloud {
                     if(f instanceof Boolean){act=(Boolean)f;break;}
                 }
                 if(act==null){
-                    for(String k:new String[]{"status","state"}){
+                    for(String k:new String[]{"status","state","statusCode","status_code"}){
                         Object[] parsed=parseSubStatus(item.opt(k));
                         if(parsed!=null){act=(Boolean)parsed[0];break;}
                     }
@@ -479,8 +481,8 @@ final class Cloud {
     Profile fetchProfile(){
         Profile profile=Profile.fromJwt(field(login,"auth"));
         if(!signedIn()){profile.loaded=true;return profile;}
-        for(String path:new String[]{"/api/v1/user/profile","/api/v1/users/profile",
-                "/api/v1/user","/api/v1/auth/user","/api/v1/auth/me"}){
+        for(String path:new String[]{"/api/v1/user","/api/v1/user/profile",
+                "/api/v1/users/profile","/api/v1/auth/user","/api/v1/auth/me"}){
             try{
                 Reply r=call(path,null);
                 if(r.status==401 || r.status==403 || r.status==429)break;
@@ -490,15 +492,16 @@ final class Cloud {
                 }
             }catch(Exception ignored){}
         }
-        if(profile.subscriptionActive==null || profile.subscriptionPlan.isEmpty()){
-            for(String path:new String[]{"/api/v1/billing/subscriptions","/api/v1/user/subscription",
-                    "/api/v1/user/subscriptions","/api/v1/subscriptions/current","/api/v1/subscriptions"}){
+        if(profile.subscriptionActive==null || profile.subscriptionPlan.isEmpty() || profile.subscriptionUntil.isEmpty()){
+            for(String path:new String[]{"/api/v1/payments/subscriptions/active",
+                    "/api/v1/payments/subscriptions","/api/v1/billing/subscriptions",
+                    "/api/v1/user/subscription","/api/v1/subscriptions/current"}){
                 try{
                     Reply r=call(path,null);
                     if(r.status==401 || r.status==403 || r.status==429)break;
                     if(r.status==200 && r.json!=null){
                         profile.mergeJson(r.json);
-                        if(profile.subscriptionActive!=null)break;
+                        if(profile.subscriptionActive!=null && !profile.subscriptionPlan.isEmpty() && !profile.subscriptionUntil.isEmpty())break;
                     }
                 }catch(Exception ignored){}
             }

@@ -604,7 +604,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.19";
+const PS4_RELEASE_VER:&str="0.1.20";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String,notes:Vec<String>}
 #[derive(Clone,Debug,PartialEq)]
@@ -715,18 +715,18 @@ fn parse_ps4_changelog(v:&Value,max_releases:usize)->Vec<ChangelogEntry>{
     entries.into_iter().take(max_releases).map(|(_,e)|e).collect()
 }
 const PROFILE_PATHS:[&str;5]=[
+    "/api/v1/user",
     "/api/v1/user/profile",
     "/api/v1/users/profile",
-    "/api/v1/user",
     "/api/v1/auth/user",
     "/api/v1/auth/me",
 ];
 const SUB_PATHS:[&str;5]=[
+    "/api/v1/payments/subscriptions/active",
+    "/api/v1/payments/subscriptions",
     "/api/v1/billing/subscriptions",
     "/api/v1/user/subscription",
-    "/api/v1/user/subscriptions",
     "/api/v1/subscriptions/current",
-    "/api/v1/subscriptions",
 ];
 #[derive(Clone,Debug,Default,PartialEq,Eq)]
 struct Profile {
@@ -803,10 +803,10 @@ fn clean_profile_text_ps4(v:&Value,max:usize)->Option<String>{
 fn parse_sub_status_ps4(v:&Value)->Option<(bool,&'static str)>{
     let s=v.as_str()?.trim().to_ascii_uppercase();
     match s.as_str(){
-        "ACTIVE"|"PAID"|"VALID"|"ENABLED"|"SUBSCRIBED"|"SUCCEEDED"=>Some((true,"Aktif")),
-        "TRIAL"|"TRIALING"=>Some((true,"Deneme")),
-        "CANCELLED"|"CANCELED"=>Some((false,"İptal Edildi")),
-        "EXPIRED"|"ENDED"|"OVERDUE"=>Some((false,"Süresi Doldu")),
+        "ACTIVE"|"STATUS_ACTIVE"|"PAID"|"VALID"|"ENABLED"|"SUBSCRIBED"|"SUCCEEDED"=>Some((true,"Aktif")),
+        "TRIAL"|"TRIALING"|"STATUS_TRIAL"=>Some((true,"Deneme")),
+        "CANCELLED"|"CANCELED"|"STATUS_CANCELLED"|"STATUS_CANCELED"=>Some((false,"İptal Edildi")),
+        "EXPIRED"|"ENDED"|"OVERDUE"|"STATUS_EXPIRED"=>Some((false,"Süresi Doldu")),
         "INACTIVE"|"NONE"|"FREE"|"UNPAID"|"PAST_DUE"|"SUSPENDED"|"DISABLED"=>Some((false,"Abonelik Yok")),
         _=>None,
     }
@@ -819,7 +819,7 @@ fn pick_best_subscription_ps4(profile:&mut Profile,arr:&[Value]){
         if fallback_cand.is_none(){fallback_cand=Some(item);}
         let is_act=["isActive","is_active","active"].iter()
             .find_map(|k|item.get(*k).and_then(Value::as_bool))
-            .or_else(||["status","state"].iter()
+            .or_else(||["status","state","statusCode","status_code"].iter()
                 .find_map(|k|item.get(*k).and_then(parse_sub_status_ps4).map(|(a,_)|a)))
             .unwrap_or(false);
         if is_act{active_cand=Some(item);break}
@@ -854,10 +854,10 @@ impl Profile {
                 }
             }
             if self.subscription_plan.is_empty(){
-                for nested in ["plan","tariff","package","product"]{
+                for nested in ["billingPlan","billing_plan","billingTariff","billing_tariff","plan","tariff","package","product"]{
                     let Some(sub)=obj.get(nested) else {continue};
                     if sub.is_object(){
-                        for k in ["name","title","displayName","label","slug"]{
+                        for k in ["title","name","displayName","label","description","slug"]{
                             if let Some(s)=sub.get(k).and_then(|x|clean_profile_text_ps4(x,64)){
                                 self.subscription_plan=s;break;
                             }
@@ -881,7 +881,7 @@ impl Profile {
                 }
             }
         }
-        for k in ["status","state","subscriptionStatus","subscription_status"]{
+        for k in ["status","state","statusCode","status_code","subscriptionStatus","subscription_status"]{
             if let Some((active,label))=obj.get(k).and_then(parse_sub_status_ps4){
                 if self.subscription_active.is_none(){self.subscription_active=Some(active);}
                 if self.subscription_status.is_empty()
@@ -892,7 +892,8 @@ impl Profile {
             }
         }
         if self.subscription_until.is_empty(){
-            for k in ["expiresAt","expires_at","expirationDate","expiration_date","expireDate","expire_date",
+            for k in ["nextPaymentDatetime","next_payment_datetime","canceledDatetime","canceled_datetime",
+                      "expiresAt","expires_at","expirationDate","expiration_date","expireDate","expire_date",
                       "endDate","end_date","dateEnd","date_end","subscriptionEnd","subscription_end",
                       "validUntil","valid_until","activeUntil","active_until","paidUntil","paid_until",
                       "nextBillingDate","next_billing_date","renewalDate","renewal_date",
@@ -1199,5 +1200,18 @@ mod tests {
         assert_eq!(jwt.display_name,"JWT User");
         assert_eq!(jwt.email,"jwt@example.com");
         assert_eq!(jwt.country,"DE");
+
+        let mut real=Profile::default();
+        real.merge_json(&json!([{
+            "isActive":true,
+            "statusCode":"STATUS_ACTIVE",
+            "nextPaymentDatetime":"2027-01-25 14:30:00",
+            "billingPlan":{"title":"Ultra"},
+            "billingTariff":{"title":"Ultra Monthly"}
+        }]));
+        assert_eq!(real.subscription_active,Some(true));
+        assert_eq!(real.subscription_status,"Aktif");
+        assert_eq!(real.subscription_plan,"Ultra");
+        assert_eq!(real.subscription_until,"25.01.2027");
     }
 }

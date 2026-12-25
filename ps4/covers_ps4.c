@@ -75,7 +75,7 @@ static void cover_enqueue_locked(const char *url) {
 static int cover_download(const char *url, unsigned char *buf, int cap) {
     if (http < 0 || !url || strncmp(url, "https://", 8) != 0) return -1;
     int t = -1, c = -1, r = -1, code = 0, got = 0;
-    t = sceHttpCreateTemplate(http, "Crownsoid-PS4/0.1.19", ORBIS_HTTP_VERSION_1_1, 0);
+    t = sceHttpCreateTemplate(http, "Crownsoid-PS4/0.1.20", ORBIS_HTTP_VERSION_1_1, 0);
     if (t < 0) goto done;
     /* Safe to follow redirects because ZERO auth/cookie headers are attached. */
     if (sceHttpSetAutoRedirect(t, 1) < 0) goto done;

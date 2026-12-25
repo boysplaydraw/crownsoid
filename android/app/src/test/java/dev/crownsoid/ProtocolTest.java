@@ -670,5 +670,19 @@ public class ProtocolTest {
         assertEquals("JWT User",jwt.displayName);
         assertEquals("jwt@example.com",jwt.email);
         assertEquals("DE",jwt.country);
+
+        // Real Boosteroid /api/v1/payments/subscriptions/active payload
+        Cloud.Profile real=new Cloud.Profile();
+        real.mergeJson(new JSONArray().put(obj(
+            "isActive",true,
+            "statusCode","STATUS_ACTIVE",
+            "nextPaymentDatetime","2027-01-25 14:30:00",
+            "billingPlan",obj("title","Ultra"),
+            "billingTariff",obj("title","Ultra Monthly")
+        )));
+        assertEquals(Boolean.TRUE,real.subscriptionActive);
+        assertEquals("Aktif",real.subscriptionStatus);
+        assertEquals("Ultra",real.subscriptionPlan);
+        assertEquals("25.01.2027",real.subscriptionUntil);
     }
 }

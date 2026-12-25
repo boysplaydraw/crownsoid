@@ -240,13 +240,12 @@ impl Default for State {
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
             changelog: vec![ChangelogEntry {
-                tag: String::from("v0.1.19"),
+                tag: String::from("v0.1.20"),
                 lines: vec![
+                    String::from("• Gerçek Boosteroid abonelik planı ve geçerlilik tarihi düzeltmesi (/payments/subscriptions/active)"),
+                    String::from("• macOS DMG içinde gömülü libdatachannel v0.25.0 ve FFmpeg 7.1.1 (Homebrew gerekmez)"),
+                    String::from("• Tüm platformlar v0.1.20 sürümünde hizalandı (PS4 PKG v01.23)"),
                     String::from("• Hesap profili ve abonelik durumu kartı (Kare: Profili yenile)"),
-                    String::from("• Linux ve macOS yerel WebRTC oyun yayını ve kapak görseli düzeltmesi"),
-                    String::from("• Tüm platformlar v0.1.19 sürümünde hizalandı (PS4 PKG v01.22)"),
-                    String::from("• Gerçek Boosteroid mağaza algılama ve tek/çoklu seçim mağaza filtresi"),
-                    String::from("• Canlı GitHub değişiklik günlüğü ve oturum sonlandırma düzeltmesi"),
                 ],
             }],
             update_checked: false,
@@ -757,7 +756,7 @@ impl State {
             }
             if status == 200 {
                 self.profile.merge_json(&v);
-                if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() {
+                if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() || self.profile.subscription_until.is_empty() {
                     self.queued = Some(Request::Subscription(0));
                 } else {
                     self.profile.loaded = true;
@@ -765,7 +764,7 @@ impl State {
                 }
             } else if i + 1 < PROFILE_PATHS.len() {
                 self.queued = Some(Request::Profile(i + 1));
-            } else if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() {
+            } else if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() || self.profile.subscription_until.is_empty() {
                 self.queued = Some(Request::Subscription(0));
             } else {
                 self.profile.loaded = true;
@@ -787,7 +786,7 @@ impl State {
             }
             if status == 200 {
                 self.profile.merge_json(&v);
-                if self.profile.subscription_active.is_some() || i + 1 >= SUB_PATHS.len() {
+                if (self.profile.subscription_active.is_some() && !self.profile.subscription_plan.is_empty() && !self.profile.subscription_until.is_empty()) || i + 1 >= SUB_PATHS.len() {
                     self.profile.loaded = true;
                     self.profile_fetching = false;
                 } else {
@@ -814,7 +813,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.22)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.23)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -1971,7 +1970,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.22)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.23)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -2004,7 +2003,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.22"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.23"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2462,7 +2461,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.22");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.23");
     }
 
     fn draw(&self) {

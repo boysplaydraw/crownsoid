@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.20" date="2026-12-26">
+      <description>
+        <p>Fixed Boosteroid subscription plan name and renewal/expiry date retrieval using the live /api/v1/user and /api/v1/payments/subscriptions/active endpoints (billingPlan, billingTariff, statusCode, nextPaymentDatetime, canceledDatetime), plus bundled libdatachannel v0.25.0 and minimal LGPL FFmpeg 7.1.1 in macOS DMGs and PS4 v01.23.</p>
+        <p xml:lang="tr">Gerçek /api/v1/user ve /api/v1/payments/subscriptions/active uç noktalarıyla Boosteroid abonelik planı ve geçerlilik/yenileme tarihi çekme düzeltmesi (billingPlan, billingTariff, statusCode, nextPaymentDatetime, canceledDatetime), macOS DMG içinde gömülü libdatachannel v0.25.0 + FFmpeg 7.1.1 ve PS4 v01.23.</p>
+      </description>
+    </release>
     <release version="0.1.19" date="2026-12-25">
       <description>
         <p>Full native WebRTC game streaming on Linux (x64 and arm64) with runtime-loaded OpenSSL (libssl.so.3/1.1), libdatachannel.so, and FFmpeg 4.4–8 while preserving glibc 2.35 compatibility, plus cover artwork, secret-tool session resume, xdg-open browser login, macOS streaming, and account profile/subscription display.</p>

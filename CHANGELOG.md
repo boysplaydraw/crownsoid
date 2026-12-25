@@ -2,6 +2,12 @@
 
 Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
 
+## v0.1.20 (2026-12-26)
+- **Abonelik planı ve geçerlilik/yenileme tarihi düzeltmesi (tüm platformlar)**: Boosteroid web istemcisinin gerçek üretim uç noktaları (`/api/v1/user` ve `/api/v1/payments/subscriptions/active` → `/api/v1/payments/subscriptions`) ile alan adları (`billingPlan`, `billingTariff`, `statusCode`, `nextPaymentDatetime`, `canceledDatetime`) eklendi; abonelik bilgisi erken kesilmeden plan adı ve tarih tamamlanana kadar sorgulanır (**Windows**, **macOS**, **Linux**, **Android** ve **PS4**).
+- **macOS gömülü canlı yayın bağımlılıkları**: `Crownsoid-macos-arm64.dmg` ve `Crownsoid-macos-x64.dmg` artık `libdatachannel.dylib` v0.25.0 ve minimal LGPL **FFmpeg 7.1.1** (`H.264`, `H.265`, `AV1/dav1d`, `Opus`, `libswresample`) kütüphanelerini doğrudan paket içinde barındırır; Homebrew veya ek kurulum gerekmez.
+- **PS4 `v01.23`**: Üstüne kurarak güncelleme (`APP_VER`/`VERSION` artışı) ve gerçek abonelik/geçerlilik tarihi desteği (`CRWN00001`).
+- Tüm platform sürümleri `v0.1.20` olarak hizalandı: Windows (`Crownsoid-Setup-0.1.20.exe`), macOS (`arm64` / `x64`), Linux (`x64` / `arm64`), Android (`0.1.20-android.17`) ve PS4 PKG (`v01.23`).
+
 ## v0.1.19 (2026-12-25)
 - Linux yerel WebRTC oyun yayını (`x64` ve `arm64`): `dlopen`/`dlsym` ile çalışma zamanında yüklenen OpenSSL (`libssl.so.3` / `libssl.so.1.1`), `libdatachannel.so` ve FFmpeg 4.4–8 (`libavcodec`, `libavutil`, `libswscale`) desteği eklendi; `glibc <= 2.35` uyumluluğu ve sıfır ek `DT_NEEDED` bağımlılığı korundu.
 - Linux kapak görselleri (Raylib bellek içi çözücü), `secret-tool` üzerinden `boosteroid-resume` oturum devam ettirme ve `xdg-open` ile tarayıcıyla giriş (Flatpak `curl` uyumlu).

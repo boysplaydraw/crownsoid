@@ -684,12 +684,14 @@ fn clean_profile_text(v: &JsonValue, max: usize) -> Option<String> {
 fn parse_sub_status(v: &JsonValue) -> Option<(bool, &'static str)> {
     let s = v.as_str()?.trim().to_ascii_uppercase();
     match s.as_str() {
-        "ACTIVE" | "PAID" | "VALID" | "ENABLED" | "SUBSCRIBED" | "SUCCEEDED" => {
+        "ACTIVE" | "STATUS_ACTIVE" | "PAID" | "VALID" | "ENABLED" | "SUBSCRIBED" | "SUCCEEDED" => {
             Some((true, "Aktif"))
         }
-        "TRIAL" | "TRIALING" => Some((true, "Deneme")),
-        "CANCELLED" | "CANCELED" => Some((false, "İptal Edildi")),
-        "EXPIRED" | "ENDED" | "OVERDUE" => Some((false, "Süresi Doldu")),
+        "TRIAL" | "TRIALING" | "STATUS_TRIAL" => Some((true, "Deneme")),
+        "CANCELLED" | "CANCELED" | "STATUS_CANCELLED" | "STATUS_CANCELED" => {
+            Some((false, "İptal Edildi"))
+        }
+        "EXPIRED" | "ENDED" | "OVERDUE" | "STATUS_EXPIRED" => Some((false, "Süresi Doldu")),
         "INACTIVE" | "NONE" | "FREE" | "UNPAID" | "PAST_DUE" | "SUSPENDED" | "DISABLED" => {
             Some((false, "Abonelik Yok"))
         }
@@ -751,10 +753,19 @@ impl Profile {
                 }
             }
             if self.subscription_plan.is_empty() {
-                for nested in ["plan", "tariff", "package", "product"] {
+                for nested in [
+                    "billingPlan",
+                    "billing_plan",
+                    "billingTariff",
+                    "billing_tariff",
+                    "plan",
+                    "tariff",
+                    "package",
+                    "product",
+                ] {
                     let sub = &obj[nested];
                     if sub.is_object() {
-                        for k in ["name", "title", "displayName", "label", "slug"] {
+                        for k in ["title", "name", "displayName", "label", "description", "slug"] {
                             if let Some(s) = clean_profile_text(&sub[k], 64) {
                                 self.subscription_plan = s;
                                 break;
@@ -795,7 +806,14 @@ impl Profile {
                 }
             }
         }
-        for k in ["status", "state", "subscriptionStatus", "subscription_status"] {
+        for k in [
+            "status",
+            "state",
+            "statusCode",
+            "status_code",
+            "subscriptionStatus",
+            "subscription_status",
+        ] {
             if let Some((active, label)) = parse_sub_status(&obj[k]) {
                 if self.subscription_active.is_none() {
                     self.subscription_active = Some(active);
@@ -813,6 +831,10 @@ impl Profile {
         }
         if self.subscription_until.is_empty() {
             for k in [
+                "nextPaymentDatetime",
+                "next_payment_datetime",
+                "canceledDatetime",
+                "canceled_datetime",
                 "expiresAt",
                 "expires_at",
                 "expirationDate",
@@ -965,7 +987,7 @@ fn pick_best_subscription(profile: &mut Profile, arr: &JsonValue) {
             .iter()
             .find_map(|k| item[*k].as_bool())
             .or_else(|| {
-                ["status", "state"]
+                ["status", "state", "statusCode", "status_code"]
                     .iter()
                     .find_map(|k| parse_sub_status(&item[*k]).map(|(a, _)| a))
             })
@@ -983,9 +1005,9 @@ fn pick_best_subscription(profile: &mut Profile, arr: &JsonValue) {
 fn fetch_profile(session: Session) -> Profile {
     let mut profile = Profile::from_jwt(&session.authorization);
     for path in [
+        "/api/v1/user",
         "/api/v1/user/profile",
         "/api/v1/users/profile",
-        "/api/v1/user",
         "/api/v1/auth/user",
         "/api/v1/auth/me",
     ] {
@@ -1002,13 +1024,16 @@ fn fetch_profile(session: Session) -> Profile {
             }
         }
     }
-    if profile.subscription_active.is_none() || profile.subscription_plan.is_empty() {
+    if profile.subscription_active.is_none()
+        || profile.subscription_plan.is_empty()
+        || profile.subscription_until.is_empty()
+    {
         for path in [
+            "/api/v1/payments/subscriptions/active",
+            "/api/v1/payments/subscriptions",
             "/api/v1/billing/subscriptions",
             "/api/v1/user/subscription",
-            "/api/v1/user/subscriptions",
             "/api/v1/subscriptions/current",
-            "/api/v1/subscriptions",
         ] {
             let Ok((status, raw)) = request(path, None, Some(&session)) else {
                 continue;
@@ -1019,7 +1044,10 @@ fn fetch_profile(session: Session) -> Profile {
             if status == 200 {
                 if let Ok(json) = json::parse(&raw) {
                     profile.merge_json(&json);
-                    if profile.subscription_active.is_some() {
+                    if profile.subscription_active.is_some()
+                        && !profile.subscription_plan.is_empty()
+                        && !profile.subscription_until.is_empty()
+                    {
                         break;
                     }
                 }
@@ -1714,5 +1742,18 @@ mod sync_tests {
         let jp = Profile::from_jwt(jwt);
         assert_eq!(jp.display_name, "Deniz");
         assert_eq!(jp.email, "deniz@example.com");
+
+        // Real Boosteroid /api/v1/payments/subscriptions/active payload
+        let mut real_p = Profile::default();
+        real_p.merge_json(
+            &json::parse(
+                r#"[{"isActive":true,"statusCode":"STATUS_ACTIVE","nextPaymentDatetime":"2027-01-25 14:30:00","billingPlan":{"title":"Ultra"},"billingTariff":{"title":"Ultra Monthly"}}]"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(real_p.subscription_active, Some(true));
+        assert_eq!(real_p.subscription_status, "Aktif");
+        assert_eq!(real_p.subscription_plan, "Ultra");
+        assert_eq!(real_p.subscription_until, "2027-01-25");
     }
 }
