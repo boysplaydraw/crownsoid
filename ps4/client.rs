@@ -532,7 +532,9 @@ fn game(v:&Value)->Option<Game>{
     if id==0 || title.is_empty(){return None}
     let store=extract_game_stores(d,g,title);
     let description=field(g,&["description","summary","shortDescription"]);
-    let cover=find_cover_url(g);
+    let mut cover=find_cover_url(g);
+    if cover.is_empty() && !core::ptr::eq(d,g){cover=find_cover_url(d);}
+    if cover.is_empty() && !core::ptr::eq(v,d){cover=find_cover_url(v);}
     Some(Game{id,title:title.chars().take(150).collect(),store,
         description:description.chars().take(900).collect(),cover})
 }
@@ -843,8 +845,10 @@ impl Profile {
     fn merge_subscription_obj(&mut self,obj:&Value){
         if !obj.is_object(){return}
         if self.subscription_plan.is_empty(){
-            for k in ["planName","plan_name","tariffName","tariff_name","subscriptionName",
-                      "subscription_name","packageName","package_name","productName","product_name","tier"]{
+            for k in ["planName","plan_name","planTitle","plan_title","tariffName","tariff_name",
+                      "tariffTitle","tariff_title","subscriptionName","subscription_name",
+                      "subscriptionType","subscription_type","packageName","package_name",
+                      "productName","product_name","tier"]{
                 if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,64)){
                     self.subscription_plan=s;break;
                 }
@@ -888,9 +892,11 @@ impl Profile {
             }
         }
         if self.subscription_until.is_empty(){
-            for k in ["expiresAt","expires_at","endDate","end_date","validUntil","valid_until",
-                      "activeUntil","active_until","nextBillingDate","next_billing_date",
-                      "renewalDate","renewal_date","periodEnd","period_end","expiredAt","expired_at"]{
+            for k in ["expiresAt","expires_at","expirationDate","expiration_date","expireDate","expire_date",
+                      "endDate","end_date","dateEnd","date_end","subscriptionEnd","subscription_end",
+                      "validUntil","valid_until","activeUntil","active_until","paidUntil","paid_until",
+                      "nextBillingDate","next_billing_date","renewalDate","renewal_date",
+                      "periodEnd","period_end","expiredAt","expired_at"]{
                 if let Some(d)=obj.get(k).and_then(format_date_ps4){
                     self.subscription_until=d;break;
                 }
@@ -1101,6 +1107,8 @@ mod tests {
         assert_eq!(find_cover_url(&json!({"cover":"https://cdn.example.com/only.webp?v=1"})),"https://cdn.example.com/only.webp?v=1");
         let g=game(&json!({"id":99,"name":"Test","coverUrl":"https://cdn.example.com/99.jpg"})).unwrap();
         assert_eq!(g.cover,"https://cdn.example.com/99.jpg");
+        let outer=game(&json!({"coverUrl":"https://cdn.example.com/outer.jpg","application":{"id":100,"name":"Outer"}})).unwrap();
+        assert_eq!(outer.cover,"https://cdn.example.com/outer.jpg");
     }
     #[test] fn virtual_keyboard_vk_and_wheel_delta(){
         assert_eq!(char_to_vk_shift('A',false),Some((b'A',false)));

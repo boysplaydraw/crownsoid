@@ -737,12 +737,19 @@ impl State {
         self.profile = Profile::from_jwt(&self.session.auth);
         self.profile_started = true;
         self.profile_fetching = true;
+        self.renewed = false;
         self.redraw = true;
         self.queued = Some(Request::Profile(0));
     }
     fn reply(&mut self, r: Request, status: i32, v: Value) {
         self.redraw = true;
         if let Request::Profile(i) = r {
+            if status == 401 && !self.renewed && !self.session.refresh.is_empty() {
+                self.renewed = true;
+                self.retry = Some(r);
+                self.queued = Some(Request::Renew);
+                return;
+            }
             if matches!(status, 401 | 403 | 429) {
                 self.profile.loaded = true;
                 self.profile_fetching = false;
@@ -767,6 +774,12 @@ impl State {
             return;
         }
         if let Request::Subscription(i) = r {
+            if status == 401 && !self.renewed && !self.session.refresh.is_empty() {
+                self.renewed = true;
+                self.retry = Some(r);
+                self.queued = Some(Request::Renew);
+                return;
+            }
             if matches!(status, 401 | 403 | 429) {
                 self.profile.loaded = true;
                 self.profile_fetching = false;
@@ -2111,7 +2124,7 @@ impl State {
             if self.confirm { "Çıkışı onaylıyor musun?" } else { "Oturumu kapat" },
         );
         if self.confirm {
-            text(MAIN_X + 440, out_y + 26, 20, false, 260, WARN, "Çarpı: Evet • Daire: Hayır");
+            text(MAIN_X + 8, out_y + 88, 20, false, left_w - 16, WARN, "Çarpı: Evet   •   Daire: Hayır");
         }
 
         // Right column: Profile & Subscription card
@@ -2147,8 +2160,19 @@ impl State {
         text(right_x + 32, 488, 18, true, 300, MINT, "ABONELİK");
         let sub_status = if p.subscription_status.is_empty() { badge_txt } else { &p.subscription_status };
         let sub_color = if p.subscription_active == Some(true) { MINT } else if p.subscription_active == Some(false) { WARN } else { DIM };
+        let plan_val = if !p.subscription_plan.is_empty() {
+            p.subscription_plan.as_str()
+        } else if p.subscription_active == Some(true) {
+            "Boosteroid"
+        } else if p.subscription_active == Some(false) {
+            "Ücretsiz / Pasif"
+        } else if self.profile_fetching || !p.loaded {
+            "Yükleniyor…"
+        } else {
+            "—"
+        };
         draw_row(528, "Durum", sub_status, sub_color);
-        draw_row(578, "Plan", if p.subscription_plan.is_empty() { "—" } else { &p.subscription_plan }, FG);
+        draw_row(578, "Plan", plan_val, FG);
         draw_row(628, "Geçerlilik", if p.subscription_until.is_empty() { "—" } else { &p.subscription_until }, FG);
         text(right_x + 32, 678, 17, false, right_w - 64, MUTED, "Kare: Profil ve abonelik bilgilerini yenile");
     }
