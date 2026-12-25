@@ -4,11 +4,11 @@ use json::JsonValue;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    ffi::c_void,
-    ptr::null_mut,
     sync::mpsc,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use std::{ffi::c_void, ptr::null_mut};
 
 pub fn find(o: &JsonValue) -> Option<String> {
     [
@@ -247,7 +247,7 @@ fn decode(bytes: &[u8]) -> Option<Pixels> {
         Some(Pixels(data, w, h))
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn decode(bytes: &[u8]) -> Option<Pixels> {
     extern "C" {
         fn LoadImageFromMemory(
@@ -440,6 +440,7 @@ fn covers_parse() {
     );
     assert!(parts("https://bad@host/test").is_none());
 }
+#[cfg(windows)]
 #[test]
 fn decode_cover() {
     unsafe { assert!(CoInitializeEx(null_mut(), 0) >= 0) }

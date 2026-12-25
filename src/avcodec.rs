@@ -1,5 +1,7 @@
-//! Native FFmpeg decoder (Windows FFmpeg 8, macOS FFmpeg 7/8).
+//! Native FFmpeg decoder (Windows FFmpeg 8, macOS FFmpeg 7/8, Linux FFmpeg 4.4-8).
 //! No process, file or browser sits between a compressed frame and the decoder.
+#[cfg(unix)]
+use super::load_lib_name;
 use super::{lib_sym, load_lib, search_dirs, Result};
 use std::{
     ffi::{c_char, c_void},
@@ -9,7 +11,10 @@ use std::{
 type Ptr = *mut c_void;
 type Free = unsafe extern "C" fn(*mut Ptr);
 type Alloc = unsafe extern "C" fn() -> Ptr;
+#[cfg(windows)]
 const LIB: &str = "FFmpeg 8 bulunamadı.";
+#[cfg(not(windows))]
+const LIB: &str = "FFmpeg bulunamadı.";
 const CODEC: &str = "CPU çözücü açılamadı.";
 const BAD: &str = "Kare çözülemedi.";
 struct Api {
@@ -41,6 +46,93 @@ struct Api {
     receive: unsafe extern "C" fn(Ptr, Ptr) -> i32,
 }
 impl Api {
+    fn try_bind(util: Ptr, codec: Ptr, load_sw: impl FnOnce() -> Ptr) -> Result<Option<Api>> {
+        macro_rules! sym {
+            ($lib:expr,$name:expr,$type:ty) => {{
+                let ptr = lib_sym($lib, $name);
+                if ptr.is_null() {
+                    return Err(LIB);
+                }
+                unsafe { std::mem::transmute::<Ptr, $type>(ptr) }
+            }};
+        }
+        let cv = sym!(codec, c"avcodec_version", unsafe extern "C" fn() -> u32);
+        let uv = sym!(util, c"avutil_version", unsafe extern "C" fn() -> u32);
+        let majors = unsafe { (cv() >> 16, uv() >> 16) };
+        #[cfg(windows)]
+        let ok_majors = majors == (62, 60);
+        #[cfg(target_os = "macos")]
+        let ok_majors = (61..=62).contains(&majors.0) && (59..=60).contains(&majors.1);
+        #[cfg(target_os = "linux")]
+        let ok_majors = (58..=62).contains(&majors.0) && (56..=60).contains(&majors.1);
+        if !ok_majors {
+            return Ok(None);
+        }
+        let sw = load_sw();
+        if sw.is_null() {
+            return Err("libswscale bulunamadı.");
+        }
+        Ok(Some(Api {
+            option: sym!(
+                util,
+                c"av_dict_set",
+                unsafe extern "C" fn(*mut Ptr, *const c_char, *const c_char, i32) -> i32
+            ),
+            free_options: sym!(util, c"av_dict_free", Free),
+            scaler: sym!(
+                sw,
+                c"sws_getCachedContext",
+                unsafe extern "C" fn(Ptr, i32, i32, i32, i32, i32, i32, i32, Ptr, Ptr, Ptr) -> Ptr
+            ),
+            scale: sym!(
+                sw,
+                c"sws_scale",
+                unsafe extern "C" fn(
+                    Ptr,
+                    *const *const u8,
+                    *const i32,
+                    i32,
+                    i32,
+                    *const *mut u8,
+                    *const i32,
+                ) -> i32
+            ),
+            free_scaler: sym!(sw, c"sws_freeContext", unsafe extern "C" fn(Ptr)),
+            find: sym!(
+                codec,
+                c"avcodec_find_decoder_by_name",
+                unsafe extern "C" fn(*const c_char) -> Ptr
+            ),
+            alloc: sym!(codec, c"avcodec_alloc_context3", unsafe extern "C" fn(Ptr) -> Ptr),
+            open: sym!(
+                codec,
+                c"avcodec_open2",
+                unsafe extern "C" fn(Ptr, Ptr, *mut Ptr) -> i32
+            ),
+            free: sym!(codec, c"avcodec_free_context", Free),
+            alloc_packet: sym!(codec, c"av_packet_alloc", Alloc),
+            free_packet: sym!(codec, c"av_packet_free", Free),
+            alloc_frame: sym!(util, c"av_frame_alloc", Alloc),
+            free_frame: sym!(util, c"av_frame_free", Free),
+            alloc_bytes: sym!(util, c"av_mallocz", unsafe extern "C" fn(usize) -> Ptr),
+            free_bytes: sym!(util, c"av_free", unsafe extern "C" fn(Ptr)),
+            from_data: sym!(
+                codec,
+                c"av_packet_from_data",
+                unsafe extern "C" fn(Ptr, Ptr, i32) -> i32
+            ),
+            send: sym!(
+                codec,
+                c"avcodec_send_packet",
+                unsafe extern "C" fn(Ptr, Ptr) -> i32
+            ),
+            receive: sym!(
+                codec,
+                c"avcodec_receive_frame",
+                unsafe extern "C" fn(Ptr, Ptr) -> i32
+            ),
+        }))
+    }
     fn load() -> Result<&'static Api> {
         static API: OnceLock<Result<Api>> = OnceLock::new();
         API.get_or_init(|| {
@@ -52,6 +144,15 @@ impl Api {
                 ("libavutil.59.dylib", "libavcodec.61.dylib", "libswscale.8.dylib"),
                 ("libavutil.dylib", "libavcodec.dylib", "libswscale.dylib"),
             ];
+            #[cfg(target_os = "linux")]
+            let sets: &[(&str, &str, &str)] = &[
+                ("libavutil.so.60", "libavcodec.so.62", "libswscale.so.9"),
+                ("libavutil.so.59", "libavcodec.so.61", "libswscale.so.8"),
+                ("libavutil.so.58", "libavcodec.so.60", "libswscale.so.7"),
+                ("libavutil.so.57", "libavcodec.so.59", "libswscale.so.6"),
+                ("libavutil.so.56", "libavcodec.so.58", "libswscale.so.5"),
+                ("libavutil.so", "libavcodec.so", "libswscale.so"),
+            ];
             for dir in search_dirs() {
                 for &(util_name, codec_name, sw_name) in sets {
                     if !dir.join(codec_name).is_file() || !dir.join(util_name).is_file() {
@@ -62,105 +163,20 @@ impl Api {
                     if util.is_null() || codec.is_null() {
                         continue;
                     }
-                    macro_rules! sym {
-                        ($lib:expr,$name:expr,$type:ty) => {{
-                            let ptr = lib_sym($lib, $name);
-                            if ptr.is_null() {
-                                return Err(LIB);
-                            }
-                            unsafe { std::mem::transmute::<Ptr, $type>(ptr) }
-                        }};
+                    if let Some(api) = Self::try_bind(util, codec, || load_lib(&dir.join(sw_name)))? {
+                        return Ok(api);
                     }
-                    let cv = sym!(codec, c"avcodec_version", unsafe extern "C" fn() -> u32);
-                    let uv = sym!(util, c"avutil_version", unsafe extern "C" fn() -> u32);
-                    let majors = unsafe { (cv() >> 16, uv() >> 16) };
-                    #[cfg(windows)]
-                    let ok_majors = majors == (62, 60);
-                    #[cfg(target_os = "macos")]
-                    let ok_majors = (61..=62).contains(&majors.0) && (59..=60).contains(&majors.1);
-                    if !ok_majors {
-                        continue;
-                    }
-                    let sw = load_lib(&dir.join(sw_name));
-                    if sw.is_null() {
-                        return Err("libswscale bulunamadı.");
-                    }
-                    return Ok(Api {
-                        option: sym!(
-                            util,
-                            c"av_dict_set",
-                            unsafe extern "C" fn(*mut Ptr, *const c_char, *const c_char, i32) -> i32
-                        ),
-                        free_options: sym!(util, c"av_dict_free", Free),
-                        scaler: sym!(
-                            sw,
-                            c"sws_getCachedContext",
-                            unsafe extern "C" fn(
-                                Ptr,
-                                i32,
-                                i32,
-                                i32,
-                                i32,
-                                i32,
-                                i32,
-                                i32,
-                                Ptr,
-                                Ptr,
-                                Ptr,
-                            ) -> Ptr
-                        ),
-                        scale: sym!(
-                            sw,
-                            c"sws_scale",
-                            unsafe extern "C" fn(
-                                Ptr,
-                                *const *const u8,
-                                *const i32,
-                                i32,
-                                i32,
-                                *const *mut u8,
-                                *const i32,
-                            ) -> i32
-                        ),
-                        free_scaler: sym!(sw, c"sws_freeContext", unsafe extern "C" fn(Ptr)),
-                        find: sym!(
-                            codec,
-                            c"avcodec_find_decoder_by_name",
-                            unsafe extern "C" fn(*const c_char) -> Ptr
-                        ),
-                        alloc: sym!(
-                            codec,
-                            c"avcodec_alloc_context3",
-                            unsafe extern "C" fn(Ptr) -> Ptr
-                        ),
-                        open: sym!(
-                            codec,
-                            c"avcodec_open2",
-                            unsafe extern "C" fn(Ptr, Ptr, *mut Ptr) -> i32
-                        ),
-                        free: sym!(codec, c"avcodec_free_context", Free),
-                        alloc_packet: sym!(codec, c"av_packet_alloc", Alloc),
-                        free_packet: sym!(codec, c"av_packet_free", Free),
-                        alloc_frame: sym!(util, c"av_frame_alloc", Alloc),
-                        free_frame: sym!(util, c"av_frame_free", Free),
-                        alloc_bytes: sym!(util, c"av_mallocz", unsafe extern "C" fn(usize) -> Ptr),
-                        free_bytes: sym!(util, c"av_free", unsafe extern "C" fn(Ptr)),
-                        from_data: sym!(
-                            codec,
-                            c"av_packet_from_data",
-                            unsafe extern "C" fn(Ptr, Ptr, i32) -> i32
-                        ),
-                        send: sym!(
-                            codec,
-                            c"avcodec_send_packet",
-                            unsafe extern "C" fn(Ptr, Ptr) -> i32
-                        ),
-                        receive: sym!(
-                            codec,
-                            c"avcodec_receive_frame",
-                            unsafe extern "C" fn(Ptr, Ptr) -> i32
-                        ),
-                    });
+                }
+            }
+            #[cfg(unix)]
+            for &(util_name, codec_name, sw_name) in sets {
+                let util = load_lib_name(util_name);
+                let codec = load_lib_name(codec_name);
+                if util.is_null() || codec.is_null() {
+                    continue;
+                }
+                if let Some(api) = Self::try_bind(util, codec, || load_lib_name(sw_name))? {
+                    return Ok(api);
                 }
             }
             Err(LIB)

@@ -8,8 +8,8 @@
   <project_license>MIT</project_license>
   <launchable type="desktop-id">dev.crownsoid.Crownsoid.desktop</launchable>
   <description>
-    <p>Sign in by QR code, browse the game catalogue and manage stream preferences. Streaming on Linux is not yet available.</p>
-    <p xml:lang="tr">QR koduyla oturum aç, oyun kataloğuna göz at ve yayın tercihlerini düzenle. Linux’ta oyun yayını henüz kullanılamıyor.</p>
+    <p>Sign in by QR code or browser, browse the game catalogue, view profile and subscription status, and stream games natively via WebRTC (requires libdatachannel, FFmpeg 4.4–8, and OpenSSL at runtime).</p>
+    <p xml:lang="tr">QR kodu veya tarayıcıyla oturum aç, oyun kataloğuna göz at, profil ve abonelik durumunu görüntüle ve yerel WebRTC ile oyun yayınını başlat (çalışma zamanında libdatachannel, FFmpeg 4.4–8 ve OpenSSL gerekir).</p>
   </description>
   <categories><category>Game</category></categories>
   <releases>

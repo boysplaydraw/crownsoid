@@ -21,7 +21,6 @@ const NEXT: usize = 12;
 const REFRESH: usize = 13;
 const PAD: usize = 14;
 const BACK: usize = 15;
-#[cfg(any(windows, target_os = "macos"))]
 const EXTERNAL: usize = 16;
 
 fn line(x: f32, y: f32, x2: f32, y2: f32, w: f32, c: u32) {
@@ -121,7 +120,6 @@ fn icon(kind: usize, x: f32, y: f32, c: u32) {
             path(&[(3.8, 8.), (3.8, 18.), (16.2, 18.), (16.2, 8.), (3., 8.)]);
             dot(10., 13., 1.3)
         }
-        #[cfg(any(windows, target_os = "macos"))]
         EXTERNAL => {
             path(&[(9., 4.), (2., 4.), (2., 18.), (16., 18.), (16., 11.)]);
             path(&[(11., 2.), (18., 2.), (18., 9.)]);
@@ -292,7 +290,6 @@ fn hero(a: &App, t: &Theme) {
     let connected = auth && a.account.connected();
     let scanning = auth && a.account.qr.is_some();
     let (top, first, second, body) = match a.page {
-        #[cfg(any(windows, target_os = "macos"))]
         ACCOUNT if scanning && a.account.browser_status() == Some(true) => (
             "BOOSTEROID",
             "Girişi onayla",
@@ -384,15 +381,7 @@ fn hero(a: &App, t: &Theme) {
         label(t.bold, second, 308., y + 55., 54., WHITE)
     }
     label(t.regular, body, 311., 322., 20., SUB);
-    let hint_y = if connected {
-        529.
-    } else if cfg!(any(windows, target_os = "macos")) {
-        523.
-    } else if scanning {
-        470.
-    } else {
-        458.
-    };
+    let hint_y = if connected { 529. } else { 523. };
     if scanning {
         let s = a.account.remaining().unwrap_or(0);
         label(
@@ -403,12 +392,10 @@ fn hero(a: &App, t: &Theme) {
             18.,
             MINT,
         );
-        let note = ("QR kodunu kimseyle paylaşma.", DIM);
-        #[cfg(any(windows, target_os = "macos"))]
         let note = match a.account.browser_status() {
             Some(false) => ("Tarayıcı açılamadı. QR kodunu kullanabilirsin.", 0xffbd88),
             Some(true) => ("Şifreni yalnızca cloud.boosteroid.com üzerinde gir.", DIM),
-            None => note,
+            None => ("QR kodunu kimseyle paylaşma.", DIM),
         };
         label(t.regular, note.0, 311., hint_y + 33., 17., note.1);
     } else if auth {
@@ -606,10 +593,8 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
     let focus = index == a.focus;
     let primary = matches!(
         act,
-        Action::SignIn | Action::Page(MY) | Action::ReportBug | Action::InstallUpdate
+        Action::SignIn | Action::Page(MY) | Action::ReportBug | Action::InstallUpdate | Action::Play
     ) || matches!(act, Action::Login) && *on;
-    #[cfg(windows)]
-    let primary = primary || matches!(act, Action::Play);
     let destructive = matches!(act, Action::ResetSettings)
         || matches!(act, Action::Login) && a.account.connected();
     let color = if primary {
@@ -724,7 +709,6 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
     }
     let sym = match act {
         Action::Login if *on => Some(QR),
-        #[cfg(any(windows, target_os = "macos"))]
         Action::BrowserLogin => Some(EXTERNAL),
         Action::SignIn => Some(QR),
         Action::Page(MY) => Some(MY),
@@ -1166,7 +1150,6 @@ fn details(a: &App, t: &Theme) {
     let game = &d.game;
     let f = t.regular;
     bordered(Rect(292., 50., 786., 150.), 14., CARD, BORDER, 1.);
-    #[cfg(any(windows, target_os = "macos"))]
     let inset = {
         let cover_rect = Rect(926., 69., 136., 112.);
         bordered(cover_rect, 10., SIDE, BORDER, 1.);
@@ -1192,8 +1175,6 @@ fn details(a: &App, t: &Theme) {
             154.
         }
     };
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let inset = 0.;
     label(
         t.bold,
         &format!("{}   /   Oyun bilgileri", TABS[a.page]),
@@ -1297,7 +1278,6 @@ fn details(a: &App, t: &Theme) {
         )
     }
     if game.id.is_some() {
-        #[cfg(any(windows, target_os = "macos"))]
         if let Some(probe) = &a.probe {
             for (i, line) in probe.message.lines().take(2).enumerate() {
                 label(
@@ -1310,16 +1290,6 @@ fn details(a: &App, t: &Theme) {
                 );
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        label(
-            f,
-            "Yayın bu sürümde Windows x64 veya macOS gerektiriyor.",
-            292.,
-            503.,
-            16.,
-            DIM,
-        );
-        #[cfg(any(windows, target_os = "macos"))]
         if a.probe.is_none() {
             label(
                 f,

@@ -1,19 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod account;
 mod art;
-#[cfg(any(windows, target_os = "macos"))]
 mod covers;
 mod decode;
 mod gfx;
-#[cfg(any(windows, target_os = "macos"))]
 mod hud;
-#[cfg(any(windows, target_os = "macos"))]
 mod native;
-#[cfg(any(windows, target_os = "macos"))]
 mod net;
-#[cfg(any(windows, target_os = "macos"))]
 mod playback;
-#[cfg(any(windows, target_os = "macos"))]
 mod stats;
 mod speedtest;
 mod ui;
@@ -119,11 +113,8 @@ impl Performance {
 }
 struct App {
     account: account::Account,
-    #[cfg(any(windows, target_os = "macos"))]
     probe: Option<native::Probe>,
-    #[cfg(any(windows, target_os = "macos"))]
     player: Option<playback::Player>,
-    #[cfg(any(windows, target_os = "macos"))]
     launch: Option<u64>,
     selected_card: usize,
     gamepad: bool,
@@ -161,11 +152,8 @@ impl Default for App {
     fn default() -> Self {
         Self {
             account: account::Account::default(),
-            #[cfg(any(windows, target_os = "macos"))]
             probe: None,
-            #[cfg(any(windows, target_os = "macos"))]
             player: None,
-            #[cfg(any(windows, target_os = "macos"))]
             launch: None,
             selected_card: 0,
             gamepad: false,
@@ -327,7 +315,6 @@ impl App {
             DEADZONES[self.deadzone],
             if self.compact_cards { "Açık" } else { "Kapalı" },
         );
-        #[cfg(any(windows, target_os = "macos"))]
         s.push_str(&format!("\n- Codec tanılama: {}", codec_diag_line()));
         if let Some(err) = self.account.error.or(self.account.storage_error) {
             s.push_str(&format!("\n- Son hata: {err}"));
@@ -351,14 +338,8 @@ impl App {
         }
     }
     fn go(&mut self, n: usize) {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.probe = None;
-        }
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.launch = None;
-        }
+        self.probe = None;
+        self.launch = None;
         self.account.details = None;
         self.reset_confirm = false;
         self.picker = None;
@@ -389,25 +370,17 @@ impl App {
             }
             Action::Back => {
                 self.picker = None;
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    self.probe = None;
-                }
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    self.launch = None;
-                }
+                self.probe = None;
+                self.launch = None;
                 self.account.details = None;
                 self.focus = CONTENT + self.selected_card;
             }
-            #[cfg(any(windows, target_os = "macos"))]
             Action::Play => {
                 if self.account.connected() && self.player.is_none() {
                     self.launch = self.account.details.as_ref().and_then(|d| d.game.id);
                     self.probe = None;
                 }
             }
-            #[cfg(any(windows, target_os = "macos"))]
             Action::CheckStream => {
                 if self.account.connected()
                     && self
@@ -485,7 +458,6 @@ impl App {
                 self.save()
             }
             Action::ClearCovers => {
-                #[cfg(any(windows, target_os = "macos"))]
                 covers::clear();
                 self.msg = "Kapak önbelleği temizlendi.".into();
             }
@@ -585,7 +557,6 @@ impl App {
             Action::Full => unsafe { ToggleBorderlessWindowed() },
             Action::Scroll(n) => self.offset = self.offset.saturating_add_signed(n),
             Action::Login => self.account.toggle(),
-            #[cfg(any(windows, target_os = "macos"))]
             Action::BrowserLogin => {
                 if !self.account.connected() {
                     self.go(ACCOUNT);
@@ -763,7 +734,6 @@ fn filtered_indices(
     }
     idx
 }
-#[cfg(any(windows, target_os = "macos"))]
 fn codec_diag_line() -> &'static str {
     static LINE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LINE.get_or_init(|| {
@@ -790,12 +760,9 @@ enum UrlTarget {
 enum Action {
     Info(usize),
     Back,
-    #[cfg(any(windows, target_os = "macos"))]
     Play,
-    #[cfg(any(windows, target_os = "macos"))]
     CheckStream,
     Login,
-    #[cfg(any(windows, target_os = "macos"))]
     BrowserLogin,
     Refresh,
     SignIn,
@@ -868,7 +835,6 @@ fn layout(a: &mut App) -> Vec<Button> {
                         Action::Back,
                         false,
                     );
-                    #[cfg(any(windows, target_os = "macos"))]
                     if _details.game.id.is_some() {
                         push(
                             478.,
@@ -1352,7 +1318,6 @@ fn layout(a: &mut App) -> Vec<Button> {
             }
         }
     }
-    #[cfg(any(windows, target_os = "macos"))]
     if (a.page == ACCOUNT || a.page <= INSTALL) && !a.account.connected() {
         let label = match a.account.browser_status() {
             Some(true) => "Bağlantıyı tekrar aç",
@@ -1493,7 +1458,6 @@ fn paint_library(a: &App, t: &ui::Theme) {
         let title_sz = if compact { 17. } else { 18.5 };
         let pill_y = if compact { 35. } else { 42. };
         let chev_y = if compact { 18. } else { 24. };
-        #[cfg(any(windows, target_os = "macos"))]
         {
             let tile_h = if compact { 48. } else { 60. };
             let tile_w = if compact { 68. } else { 84. };
@@ -1532,70 +1496,6 @@ fn paint_library(a: &App, t: &ui::Theme) {
                 &game.store
             };
             let store_fit = ui::fit(font, store, 13.5, w - (tx - x) - 56.);
-            let pw = width(font, &store_fit, 13.5) + 16.;
-            ui::bordered(
-                Rect(tx, y + pill_y, pw, 22.),
-                6.,
-                if selected { 0x12332e } else { 0x192536 },
-                if selected { 0x1f5950 } else { 0x223044 },
-                1.,
-            );
-            label(
-                font,
-                &store_fit,
-                tx + 8.,
-                y + pill_y + 4.,
-                13.5,
-                if selected { MINT } else { DIM },
-            );
-            if game.id.is_some_and(|id| a.favorites.contains(&id)) {
-                label(t.bold, "★", x + w - 48., y + chev_y + 4., 17., MINT);
-            }
-            label(
-                t.bold,
-                "›",
-                x + w - 24.,
-                y + chev_y,
-                24.,
-                if selected { MINT } else { 0x647892 },
-            );
-        }
-        #[cfg(not(windows))]
-        {
-            let tile_s = if compact { 40. } else { 46. };
-            let tile_y = y + (h - tile_s) / 2.;
-            let tile = Rect(x + 14., tile_y, tile_s, tile_s);
-            ui::bordered(tile, 8., 0x12332e, 0x1f5950, 1.);
-            let n = title
-                .split_whitespace()
-                .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
-                .take(2)
-                .collect::<String>()
-                .to_uppercase();
-            let isz = if compact { 14.5 } else { 16. };
-            label(
-                t.bold,
-                &n,
-                x + 14. + tile_s / 2. - width(t.bold, &n, isz) / 2.,
-                tile_y + (tile_s - isz) / 2. - 1.,
-                isz,
-                MINT,
-            );
-            let tx = x + 14. + tile_s + 14.;
-            label(
-                t.bold,
-                &ui::fit(t.bold, title, title_sz, w - (tx - x) - 34.),
-                tx,
-                y + title_y,
-                title_sz,
-                WHITE,
-            );
-            let subtitle = if game.store.is_empty() {
-                "Oyun bilgileri"
-            } else {
-                &game.store
-            };
-            let store_fit = ui::fit(font, subtitle, 13.5, w - (tx - x) - 56.);
             let pw = width(font, &store_fit, 13.5) + 16.;
             ui::bordered(
                 Rect(tx, y + pill_y, pw, 22.),
@@ -1732,9 +1632,7 @@ fn main() -> std::io::Result<()> {
         let mut repeat_pad = 0.;
         let mut frames = 0;
         while !a.quit && !WindowShouldClose() {
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                if let Some(id) = a.launch {
+            if let Some(id) = a.launch {
                     a.account.finish_pending();
                     if let Some(session) = a.account.stream_session() {
                         a.launch = None;
@@ -1757,21 +1655,19 @@ fn main() -> std::io::Result<()> {
                         a.launch = None;
                     }
                 }
-                if let Some(player) = a.player.as_mut() {
+            if let Some(player) = a.player.as_mut() {
                     if player.frame(&theme, &mut a.account) {
                         a.player = None;
                         a.focus = CONTENT;
                     }
                     continue;
                 }
-            }
             a.poll_account();
             a.speedtest.poll();
             if a.updater.poll() {
                 a.quit = true;
                 break;
             }
-            #[cfg(any(windows, target_os = "macos"))]
             if let Some(probe) = &mut a.probe {
                 probe.poll()
             }
@@ -1950,7 +1846,6 @@ fn main() -> std::io::Result<()> {
             }
             a.perf.sample(GetTime());
             let action = buttons[a.focus].2;
-            #[cfg(any(windows, target_os = "macos"))]
             covers::pump();
             BeginDrawing();
             ClearBackground(rgb(BG));
@@ -2000,14 +1895,12 @@ fn main() -> std::io::Result<()> {
         if changed.is_some() {
             a.save();
         }
-        #[cfg(any(windows, target_os = "macos"))]
         if let Some(mut player) = a.player.take() {
             player.shutdown(&mut a.account);
             drop(player)
         }
         UnloadFont(regular);
         UnloadFont(bold);
-        #[cfg(any(windows, target_os = "macos"))]
         covers::clear();
         UnloadTexture(theme.art);
         CloseWindow();
@@ -2054,7 +1947,6 @@ fn controls() {
     );
 }
 #[test]
-#[cfg(any(windows, target_os = "macos"))]
 fn windows_login_buttons_follow_account_state() {
     let mut app = App::default();
     app.go(ACCOUNT);

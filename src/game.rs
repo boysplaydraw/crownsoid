@@ -6,7 +6,6 @@ pub struct Game {
     pub id: Option<u64>,
     pub name: String,
     pub store: String,
-    #[cfg(any(windows, target_os = "macos"))]
     pub cover:String,
     pub genre: String,
     pub publisher: String,
@@ -455,7 +454,6 @@ impl Game {
         let name = field(&["name", "title", "displayName"], 160);
         Self {
             id,
-            #[cfg(any(windows, target_os = "macos"))]
             cover:sources.iter().find_map(|v| crate::covers::find(v)).unwrap_or_default(),
             store: extract_stores(&sources, &name),
             name,
@@ -473,7 +471,6 @@ impl Game {
         }
     }
     pub(super) fn merge(&mut self, other: Self) {
-        #[cfg(any(windows, target_os = "macos"))]
         if !other.cover.is_empty(){self.cover=other.cover;}
         if !other.name.is_empty() {
             self.name = other.name
@@ -623,7 +620,6 @@ fn card_selection_and_late_detail_reply() {
     assert_eq!(a.account.details.as_ref().unwrap().game.id, Some(52));
     let b = layout(&mut a);
     assert!(matches!(b[a.focus].2, Action::Back));
-    #[cfg(any(windows, target_os = "macos"))]
     {
         assert!(b.iter().any(|b| matches!(b.2, Action::CheckStream)));
         assert!(b.iter().any(|b| matches!(b.2, Action::Play)));
@@ -643,7 +639,6 @@ fn card_selection_and_late_detail_reply() {
     a.act(Action::Back);
     a.act(Action::Info(10));
     assert!(!a.account.details.as_ref().unwrap().waiting);
-    #[cfg(any(windows, target_os = "macos"))]
     assert!(!layout(&mut a)
         .iter()
         .any(|b| matches!(b.2, Action::CheckStream)));

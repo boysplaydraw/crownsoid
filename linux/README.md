@@ -2,7 +2,7 @@
 
 Crownsoid için Linux masaüstü hedefi Ubuntu 22.04 LTS ve üzeri, x86_64 ve ARM64 (aarch64). ARM64 hedefi 64 bit Linux kullanıcı alanı gerektirir. 32 bit ARM ve Android APK bu paketler kapsamında değildir.
 
-Linux kaynaklarında yerel arayüz, hesap, kütüphane ve oyun bilgileri yer alır. Oyun başlatma, WebRTC aktarımı ve yayın performans paneli Windows koduna bağlıdır. Linux için canlı oyun yayını henüz kullanılamaz.
+Linux kaynaklarında yerel arayüz, hesap ve profil/abonelik bilgileri, kütüphane, kapak görselleri, tarayıcıyla giriş (`xdg-open`), oturum devam ettirme (`secret-tool`), oyun başlatma, WebRTC aktarımı ve yayın performans paneli yer alır. Canlı oyun yayını için sistemde veya uygulama yanında `libdatachannel.so` (medya destekli), FFmpeg 4.4–8 (`libavcodec`, `libavutil`, `libswscale`) ve WSS sinyalleşmesi için OpenSSL (`libssl.so.3` veya `libssl.so.1.1`) paylaşımlı kütüphanelerinin bulunması gerekir; bu kütüphaneler çalışma zamanında `dlopen` ile yüklendiği için `glibc <= 2.35` uyumluluğu korunur.
 
 ## Dosya seçimi
 

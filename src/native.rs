@@ -1,6 +1,6 @@
 #[path = "transport.rs"]
 pub(crate) mod transport;
-// Windows & macOS native media checks. No credentials or SDP cross the UI boundary.
+// Native media checks (Windows, macOS, Linux). No credentials or SDP cross the UI boundary.
 #[path = "avcodec.rs"]
 pub(crate) mod avcodec;
 #[path = "rtp.rs"]
@@ -22,6 +22,8 @@ pub(crate) fn search_dirs() -> Vec<PathBuf> {
         if let Some(dir) = exe.parent() {
             #[cfg(target_os = "macos")]
             dirs.push(dir.join("../Frameworks"));
+            #[cfg(target_os = "linux")]
+            dirs.push(dir.join("../lib/crownsoid"));
             dirs.push(dir.to_owned());
         }
     }
@@ -32,6 +34,15 @@ pub(crate) fn search_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from("/opt/homebrew/lib"));
         dirs.push(PathBuf::from("/usr/local/lib"));
         dirs.push(PathBuf::from("/Applications/OBS.app/Contents/Frameworks"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/app/lib"));
+        dirs.push(PathBuf::from("/usr/local/lib"));
+        dirs.push(PathBuf::from("/usr/lib/x86_64-linux-gnu"));
+        dirs.push(PathBuf::from("/usr/lib/aarch64-linux-gnu"));
+        dirs.push(PathBuf::from("/usr/lib64"));
+        dirs.push(PathBuf::from("/usr/lib"));
     }
     dirs
 }
@@ -91,11 +102,15 @@ extern "system" {
     fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 extern "C" {
     fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
 }
+#[cfg(target_os = "macos")]
+const RTLD_FLAGS: i32 = 0x2 | 0x4; // RTLD_NOW | RTLD_LOCAL
+#[cfg(target_os = "linux")]
+const RTLD_FLAGS: i32 = 0x2; // RTLD_NOW (RTLD_LOCAL == 0; 0x4 is RTLD_NOLOAD on Linux!)
 #[cfg(windows)]
 pub(super) fn load_lib(path: &std::path::Path) -> *mut c_void {
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -105,16 +120,23 @@ pub(super) fn load_lib(path: &std::path::Path) -> *mut c_void {
 pub(super) fn lib_sym(module: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
     unsafe { GetProcAddress(module, name.as_ptr()) }
 }
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub(super) fn load_lib(path: &std::path::Path) -> *mut c_void {
     use std::os::unix::ffi::OsStrExt;
     let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
         return std::ptr::null_mut();
     };
-    unsafe { dlopen(cpath.as_ptr(), 0x2 | 0x4 /* RTLD_NOW | RTLD_LOCAL */) }
+    unsafe { dlopen(cpath.as_ptr(), RTLD_FLAGS) }
 }
-#[cfg(target_os = "macos")]
-pub(super) fn lib_sym(module: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
+#[cfg(unix)]
+pub(crate) fn load_lib_name(name: &str) -> *mut c_void {
+    let Ok(cpath) = CString::new(name) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { dlopen(cpath.as_ptr(), RTLD_FLAGS) }
+}
+#[cfg(unix)]
+pub(crate) fn lib_sym(module: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
     unsafe { dlsym(module, name.as_ptr()) }
 }
 
@@ -149,6 +171,47 @@ struct Config {
     defaults: [u64; 30],
 }
 impl Api {
+    fn bind(module: *mut c_void) -> Result<Self> {
+        macro_rules! export {
+            ($name:expr,$ty:ty) => {{
+                let symbol = lib_sym(module, $name);
+                if symbol.is_null() {
+                    return Err("libdatachannel sürümü uyumsuz.");
+                }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
+            }};
+        }
+        Ok(Api {
+            set_local: export!(c"rtcSetLocalDescription", Add),
+            local: export!(c"rtcGetLocalDescription", GetSdp),
+            remote: export!(c"rtcSetRemoteDescription", TwoStrings),
+            candidate: export!(c"rtcAddRemoteCandidate", TwoStrings),
+            is_open: export!(c"rtcIsOpen", unsafe extern "C" fn(i32) -> bool),
+            read: export!(
+                c"rtcReceiveMessage",
+                unsafe extern "C" fn(i32, *mut c_char, *mut i32) -> i32
+            ),
+            send: export!(
+                c"rtcSendMessage",
+                unsafe extern "C" fn(i32, *const c_char, i32) -> i32
+            ),
+            request_key: export!(c"rtcRequestKeyframe", Remove),
+            rtcp: export!(c"rtcChainRtcpReceivingSession", Remove),
+            create: export!(
+                c"rtcCreatePeerConnection",
+                unsafe extern "C" fn(*const Config) -> i32
+            ),
+            add_track: export!(c"rtcAddTrack", Add),
+            add_channel: export!(c"rtcCreateDataChannel", Add),
+            offer: export!(
+                c"rtcCreateOffer",
+                unsafe extern "C" fn(i32, *mut c_char, i32) -> i32
+            ),
+            remove_pc: export!(c"rtcDeletePeerConnection", Remove),
+            remove_track: export!(c"rtcDeleteTrack", Remove),
+            remove_channel: export!(c"rtcDeleteDataChannel", Remove),
+        })
+    }
     fn load() -> Result<&'static Self> {
         static API: OnceLock<Result<Api>> = OnceLock::new();
         API.get_or_init(|| {
@@ -160,6 +223,13 @@ impl Api {
                 "libdatachannel.0.22.dylib",
                 "libdatachannel.0.21.dylib",
             ];
+            #[cfg(target_os = "linux")]
+            let names: &[&str] = &[
+                "libdatachannel.so",
+                "libdatachannel.so.0.22",
+                "libdatachannel.so.0.21",
+                "libdatachannel.so.0.20",
+            ];
             for dir in search_dirs() {
                 for lib_name in names {
                     let path = dir.join(lib_name);
@@ -167,48 +237,16 @@ impl Api {
                         continue;
                     }
                     let module = load_lib(&path);
-                    if module.is_null() {
-                        continue;
+                    if !module.is_null() {
+                        return Self::bind(module);
                     }
-                    macro_rules! export {
-                        ($name:expr,$ty:ty) => {{
-                            let symbol = lib_sym(module, $name);
-                            if symbol.is_null() {
-                                return Err("libdatachannel sürümü uyumsuz.");
-                            }
-                            unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
-                        }};
-                    }
-                    return Ok(Api {
-                        set_local: export!(c"rtcSetLocalDescription", Add),
-                        local: export!(c"rtcGetLocalDescription", GetSdp),
-                        remote: export!(c"rtcSetRemoteDescription", TwoStrings),
-                        candidate: export!(c"rtcAddRemoteCandidate", TwoStrings),
-                        is_open: export!(c"rtcIsOpen", unsafe extern "C" fn(i32) -> bool),
-                        read: export!(
-                            c"rtcReceiveMessage",
-                            unsafe extern "C" fn(i32, *mut c_char, *mut i32) -> i32
-                        ),
-                        send: export!(
-                            c"rtcSendMessage",
-                            unsafe extern "C" fn(i32, *const c_char, i32) -> i32
-                        ),
-                        request_key: export!(c"rtcRequestKeyframe", Remove),
-                        rtcp: export!(c"rtcChainRtcpReceivingSession", Remove),
-                        create: export!(
-                            c"rtcCreatePeerConnection",
-                            unsafe extern "C" fn(*const Config) -> i32
-                        ),
-                        add_track: export!(c"rtcAddTrack", Add),
-                        add_channel: export!(c"rtcCreateDataChannel", Add),
-                        offer: export!(
-                            c"rtcCreateOffer",
-                            unsafe extern "C" fn(i32, *mut c_char, i32) -> i32
-                        ),
-                        remove_pc: export!(c"rtcDeletePeerConnection", Remove),
-                        remove_track: export!(c"rtcDeleteTrack", Remove),
-                        remove_channel: export!(c"rtcDeleteDataChannel", Remove),
-                    });
+                }
+            }
+            #[cfg(unix)]
+            for lib_name in names {
+                let module = load_lib_name(lib_name);
+                if !module.is_null() {
+                    return Self::bind(module);
                 }
             }
             Err(DLL_ERR)

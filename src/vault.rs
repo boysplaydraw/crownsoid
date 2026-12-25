@@ -25,11 +25,9 @@ pub(super) fn load() -> Result<Option<Session>> {
     Session::parse(text, None).map(Some).map_err(|_| READ_ERR)
 }
 pub(super) fn clear() -> Result<()> {
-    #[cfg(any(windows, target_os = "macos"))]
     platform::clear_resume().map_err(|_| DELETE_ERR)?;
     platform::remove().map_err(|_| DELETE_ERR)
 }
-#[cfg(any(windows, target_os = "macos"))]
 pub(super) use platform::{clear_resume, remember, resume};
 
 #[cfg(windows)]
@@ -185,14 +183,19 @@ mod platform {
         io::{self, Write},
         process::Stdio,
     };
-    fn keyring(op: &str, bytes: Option<&[u8]>) -> io::Result<Option<Vec<u8>>> {
+    fn keyring(
+        op: &str,
+        service: &str,
+        label: &str,
+        bytes: Option<&[u8]>,
+    ) -> io::Result<Option<Vec<u8>>> {
         let mut cmd = super::super::helper("secret-tool");
         cmd.arg(op);
         if op == "store" {
-            cmd.arg("--label=Crownsoid Boosteroid");
+            cmd.arg(format!("--label={label}"));
         }
         let mut child = cmd
-            .args(["application", "crownsoid", "service", "boosteroid"])
+            .args(["application", "crownsoid", "service", service])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -210,13 +213,50 @@ mod platform {
         Ok(Some(out.stdout))
     }
     pub fn get() -> io::Result<Option<Vec<u8>>> {
-        keyring("lookup", None)
+        keyring("lookup", "boosteroid", "Crownsoid Boosteroid", None)
     }
     pub fn put(data: &[u8]) -> io::Result<()> {
-        keyring("store", Some(data)).map(|_| ())
+        keyring("store", "boosteroid", "Crownsoid Boosteroid", Some(data)).map(|_| ())
     }
     pub fn remove() -> io::Result<()> {
-        keyring("clear", None).map(|_| ())
+        keyring("clear", "boosteroid", "Crownsoid Boosteroid", None).map(|_| ())
+    }
+    pub fn remember(game: u64, id: &str) -> io::Result<()> {
+        let value = format!("{game}\n{id}");
+        keyring(
+            "store",
+            "boosteroid-resume",
+            "Crownsoid Boosteroid Resume",
+            Some(value.as_bytes()),
+        )
+        .map(|_| ())
+    }
+    pub fn resume() -> Option<(u64, String)> {
+        let data = keyring(
+            "lookup",
+            "boosteroid-resume",
+            "Crownsoid Boosteroid Resume",
+            None,
+        )
+        .ok()??;
+        let (game, id) = std::str::from_utf8(&data).ok()?.split_once('\n')?;
+        let trimmed = id.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some((game.trim().parse().ok()?, trimmed.to_owned()))
+    }
+    pub fn clear_resume() -> io::Result<()> {
+        match keyring(
+            "clear",
+            "boosteroid-resume",
+            "Crownsoid Boosteroid Resume",
+            None,
+        ) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 #[cfg(target_os = "macos")]

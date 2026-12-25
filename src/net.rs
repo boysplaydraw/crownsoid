@@ -2,10 +2,13 @@
 //! checks stay enabled. No automatic redirects for tickets or account headers.
 #[cfg(windows)]
 use std::ffi::c_void;
-use std::sync::mpsc::Receiver;
 #[cfg(windows)]
 use std::ptr::null_mut as nil;
-use std::{sync::mpsc::sync_channel, thread};
+#[cfg(windows)]
+use std::{
+    sync::mpsc::{sync_channel, Receiver},
+    thread,
+};
 #[cfg(windows)]
 type Ptr = *mut c_void;
 #[cfg(windows)]
@@ -276,7 +279,7 @@ impl Socket {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 mod ws_proto {
     use super::Result;
     const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -452,7 +455,7 @@ mod ws_proto {
         }))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub fn validate_target(host: &str, path: &str) -> Result<(String, u16)> {
         if !path.starts_with('/') || path.len() > 32768 || path.chars().any(char::is_control) {
             return Err("Geçersiz bağlantı adresi.");
@@ -494,15 +497,12 @@ mod ws_proto {
     }
 }
 
-#[cfg(target_os = "macos")]
-mod macos_impl {
+#[cfg(unix)]
+mod unix_impl {
     use super::{ws_proto, Result, LIMIT, NET};
     use std::{
-        ffi::c_void,
         io::{Read, Write},
-        net::{TcpStream, ToSocketAddrs},
-        process::{Command, Stdio},
-        ptr,
+        process::Stdio,
         sync::{
             mpsc::{sync_channel, Receiver},
             Arc, Mutex,
@@ -510,6 +510,11 @@ mod macos_impl {
         thread,
         time::{Duration, Instant},
     };
+
+    enum ReadErr {
+        WouldBlock,
+        Closed,
+    }
 
     fn escape_curl_cfg(s: &str) -> String {
         let mut out = String::with_capacity(s.len());
@@ -578,7 +583,7 @@ mod macos_impl {
                 cfg.push_str("data = \"\"\n");
             }
         }
-        let mut child = Command::new("/usr/bin/curl")
+        let mut child = crate::account::helper("curl")
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -628,203 +633,488 @@ mod macos_impl {
         Ok(raw)
     }
 
-    // macOS SecureTransport (Security.framework) TLS stream with full Keychain CA validation.
-    type SslCtx = *mut c_void;
-    type SslReadFn =
-        unsafe extern "C" fn(conn: *mut c_void, data: *mut c_void, len: *mut usize) -> i32;
-    type SslWriteFn =
-        unsafe extern "C" fn(conn: *mut c_void, data: *const c_void, len: *mut usize) -> i32;
+    #[cfg(target_os = "macos")]
+    use macos_tls::TlsStream;
+    #[cfg(target_os = "linux")]
+    use linux_tls::TlsStream;
 
-    const ERR_SSL_WOULD_BLOCK: i32 = -9803;
-    const ERR_SSL_CLOSED_GRACEFUL: i32 = -9805;
-    const ERR_IO: i32 = -36;
+    #[cfg(target_os = "macos")]
+    mod macos_tls {
+        use super::{ReadErr, Result, NET};
+        use std::{
+            ffi::c_void,
+            io::{Read, Write},
+            net::{TcpStream, ToSocketAddrs},
+            ptr, thread,
+            time::{Duration, Instant},
+        };
 
-    #[link(name = "Security", kind = "framework")]
-    extern "C" {
-        fn SSLCreateContext(alloc: *const c_void, side: i32, kind: i32) -> SslCtx;
-        fn SSLSetIOFuncs(ctx: SslCtx, read_fn: SslReadFn, write_fn: SslWriteFn) -> i32;
-        fn SSLSetConnection(ctx: SslCtx, conn: *mut c_void) -> i32;
-        fn SSLSetPeerDomainName(ctx: SslCtx, name: *const u8, len: usize) -> i32;
-        fn SSLHandshake(ctx: SslCtx) -> i32;
-        fn SSLRead(ctx: SslCtx, data: *mut c_void, len: usize, processed: *mut usize) -> i32;
-        fn SSLWrite(ctx: SslCtx, data: *const c_void, len: usize, processed: *mut usize) -> i32;
-        fn SSLClose(ctx: SslCtx) -> i32;
-    }
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFRelease(item: *const c_void);
-    }
+        // macOS SecureTransport (Security.framework) TLS stream with full Keychain CA validation.
+        type SslCtx = *mut c_void;
+        type SslReadFn =
+            unsafe extern "C" fn(conn: *mut c_void, data: *mut c_void, len: *mut usize) -> i32;
+        type SslWriteFn =
+            unsafe extern "C" fn(conn: *mut c_void, data: *const c_void, len: *mut usize) -> i32;
 
-    unsafe extern "C" fn ssl_read_cb(
-        conn: *mut c_void,
-        data: *mut c_void,
-        len: *mut usize,
-    ) -> i32 {
-        let stream = &mut *conn.cast::<TcpStream>();
-        let want = *len;
-        let slice = std::slice::from_raw_parts_mut(data.cast::<u8>(), want);
-        match stream.read(slice) {
-            Ok(0) => {
-                *len = 0;
-                ERR_SSL_CLOSED_GRACEFUL
-            }
-            Ok(n) => {
-                *len = n;
-                if n < want {
-                    ERR_SSL_WOULD_BLOCK
-                } else {
-                    0
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                *len = 0;
-                ERR_SSL_WOULD_BLOCK
-            }
-            Err(_) => {
-                *len = 0;
-                ERR_IO
-            }
+        const ERR_SSL_WOULD_BLOCK: i32 = -9803;
+        const ERR_SSL_CLOSED_GRACEFUL: i32 = -9805;
+        const ERR_IO: i32 = -36;
+
+        #[link(name = "Security", kind = "framework")]
+        extern "C" {
+            fn SSLCreateContext(alloc: *const c_void, side: i32, kind: i32) -> SslCtx;
+            fn SSLSetIOFuncs(ctx: SslCtx, read_fn: SslReadFn, write_fn: SslWriteFn) -> i32;
+            fn SSLSetConnection(ctx: SslCtx, conn: *mut c_void) -> i32;
+            fn SSLSetPeerDomainName(ctx: SslCtx, name: *const u8, len: usize) -> i32;
+            fn SSLHandshake(ctx: SslCtx) -> i32;
+            fn SSLRead(ctx: SslCtx, data: *mut c_void, len: usize, processed: *mut usize) -> i32;
+            fn SSLWrite(ctx: SslCtx, data: *const c_void, len: usize, processed: *mut usize) -> i32;
+            fn SSLClose(ctx: SslCtx) -> i32;
         }
-    }
-
-    unsafe extern "C" fn ssl_write_cb(
-        conn: *mut c_void,
-        data: *const c_void,
-        len: *mut usize,
-    ) -> i32 {
-        let stream = &mut *conn.cast::<TcpStream>();
-        let want = *len;
-        let slice = std::slice::from_raw_parts(data.cast::<u8>(), want);
-        match stream.write(slice) {
-            Ok(0) => {
-                *len = 0;
-                ERR_SSL_CLOSED_GRACEFUL
-            }
-            Ok(n) => {
-                *len = n;
-                if n < want {
-                    ERR_SSL_WOULD_BLOCK
-                } else {
-                    0
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                *len = 0;
-                ERR_SSL_WOULD_BLOCK
-            }
-            Err(_) => {
-                *len = 0;
-                ERR_IO
-            }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(item: *const c_void);
         }
-    }
 
-    struct TlsStream {
-        ctx: SslCtx,
-        _tcp: Box<TcpStream>,
-    }
-    unsafe impl Send for TlsStream {}
-    impl Drop for TlsStream {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.ctx.is_null() {
-                    SSLClose(self.ctx);
-                    CFRelease(self.ctx);
+        unsafe extern "C" fn ssl_read_cb(
+            conn: *mut c_void,
+            data: *mut c_void,
+            len: *mut usize,
+        ) -> i32 {
+            let stream = &mut *conn.cast::<TcpStream>();
+            let want = *len;
+            let slice = std::slice::from_raw_parts_mut(data.cast::<u8>(), want);
+            match stream.read(slice) {
+                Ok(0) => {
+                    *len = 0;
+                    ERR_SSL_CLOSED_GRACEFUL
                 }
-            }
-        }
-    }
-    impl TlsStream {
-        fn connect(host: &str, port: u16) -> Result<Self> {
-            let addr = (host, port)
-                .to_socket_addrs()
-                .map_err(|_| NET)?
-                .next()
-                .ok_or(NET)?;
-            let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|_| NET)?;
-            let _ = tcp.set_nodelay(true);
-            let _ = tcp.set_read_timeout(Some(Duration::from_millis(25)));
-            let _ = tcp.set_write_timeout(Some(Duration::from_secs(6)));
-            let mut boxed = Box::new(tcp);
-            unsafe {
-                let ctx = SSLCreateContext(ptr::null(), 1 /* kSSLClientSide */, 0 /* kSSLStreamType */);
-                if ctx.is_null() {
-                    return Err(NET);
-                }
-                let conn_ptr: *mut TcpStream = &mut *boxed;
-                if SSLSetIOFuncs(ctx, ssl_read_cb, ssl_write_cb) != 0
-                    || SSLSetConnection(ctx, conn_ptr.cast()) != 0
-                    || SSLSetPeerDomainName(ctx, host.as_ptr(), host.len()) != 0
-                {
-                    CFRelease(ctx);
-                    return Err(NET);
-                }
-                let deadline = Instant::now() + Duration::from_secs(8);
-                loop {
-                    let st = SSLHandshake(ctx);
-                    if st == 0 {
-                        break;
+                Ok(n) => {
+                    *len = n;
+                    if n < want {
+                        ERR_SSL_WOULD_BLOCK
+                    } else {
+                        0
                     }
-                    if st == ERR_SSL_WOULD_BLOCK && Instant::now() < deadline {
-                        thread::sleep(Duration::from_millis(5));
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    *len = 0;
+                    ERR_SSL_WOULD_BLOCK
+                }
+                Err(_) => {
+                    *len = 0;
+                    ERR_IO
+                }
+            }
+        }
+
+        unsafe extern "C" fn ssl_write_cb(
+            conn: *mut c_void,
+            data: *const c_void,
+            len: *mut usize,
+        ) -> i32 {
+            let stream = &mut *conn.cast::<TcpStream>();
+            let want = *len;
+            let slice = std::slice::from_raw_parts(data.cast::<u8>(), want);
+            match stream.write(slice) {
+                Ok(0) => {
+                    *len = 0;
+                    ERR_SSL_CLOSED_GRACEFUL
+                }
+                Ok(n) => {
+                    *len = n;
+                    if n < want {
+                        ERR_SSL_WOULD_BLOCK
+                    } else {
+                        0
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    *len = 0;
+                    ERR_SSL_WOULD_BLOCK
+                }
+                Err(_) => {
+                    *len = 0;
+                    ERR_IO
+                }
+            }
+        }
+
+        pub(super) struct TlsStream {
+            ctx: SslCtx,
+            _tcp: Box<TcpStream>,
+        }
+        unsafe impl Send for TlsStream {}
+        impl Drop for TlsStream {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.ctx.is_null() {
+                        SSLClose(self.ctx);
+                        CFRelease(self.ctx);
+                    }
+                }
+            }
+        }
+        impl TlsStream {
+            pub(super) fn connect(host: &str, port: u16) -> Result<Self> {
+                let addr = (host, port)
+                    .to_socket_addrs()
+                    .map_err(|_| NET)?
+                    .next()
+                    .ok_or(NET)?;
+                let tcp =
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|_| NET)?;
+                let _ = tcp.set_nodelay(true);
+                let _ = tcp.set_read_timeout(Some(Duration::from_millis(25)));
+                let _ = tcp.set_write_timeout(Some(Duration::from_secs(6)));
+                let mut boxed = Box::new(tcp);
+                unsafe {
+                    let ctx =
+                        SSLCreateContext(ptr::null(), 1 /* kSSLClientSide */, 0 /* kSSLStreamType */);
+                    if ctx.is_null() {
+                        return Err(NET);
+                    }
+                    let conn_ptr: *mut TcpStream = &mut *boxed;
+                    if SSLSetIOFuncs(ctx, ssl_read_cb, ssl_write_cb) != 0
+                        || SSLSetConnection(ctx, conn_ptr.cast()) != 0
+                        || SSLSetPeerDomainName(ctx, host.as_ptr(), host.len()) != 0
+                    {
+                        CFRelease(ctx);
+                        return Err(NET);
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    loop {
+                        let st = SSLHandshake(ctx);
+                        if st == 0 {
+                            break;
+                        }
+                        if st == ERR_SSL_WOULD_BLOCK && Instant::now() < deadline {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        SSLClose(ctx);
+                        CFRelease(ctx);
+                        return Err(NET);
+                    }
+                    Ok(Self { ctx, _tcp: boxed })
+                }
+            }
+            pub(super) fn write_all(&mut self, data: &[u8]) -> Result<()> {
+                let mut sent = 0usize;
+                let deadline = Instant::now() + Duration::from_secs(6);
+                while sent < data.len() {
+                    let mut processed = 0usize;
+                    let st = unsafe {
+                        SSLWrite(
+                            self.ctx,
+                            data[sent..].as_ptr().cast(),
+                            data.len() - sent,
+                            &mut processed,
+                        )
+                    };
+                    sent += processed;
+                    if st == 0 {
                         continue;
                     }
-                    SSLClose(ctx);
-                    CFRelease(ctx);
-                    return Err(NET);
+                    if st == ERR_SSL_WOULD_BLOCK && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    return Err("Kontrol kanalı kapandı.");
                 }
-                Ok(Self { ctx, _tcp: boxed })
+                Ok(())
             }
-        }
-        fn write_all(&mut self, data: &[u8]) -> Result<()> {
-            let mut sent = 0usize;
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while sent < data.len() {
+            pub(super) fn read_some(&mut self, buf: &mut [u8]) -> std::result::Result<usize, ReadErr> {
                 let mut processed = 0usize;
                 let st = unsafe {
-                    SSLWrite(
+                    SSLRead(
                         self.ctx,
-                        data[sent..].as_ptr().cast(),
-                        data.len() - sent,
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
                         &mut processed,
                     )
                 };
-                sent += processed;
-                if st == 0 {
-                    continue;
+                if processed > 0 {
+                    Ok(processed)
+                } else if st == ERR_SSL_WOULD_BLOCK {
+                    Err(ReadErr::WouldBlock)
+                } else {
+                    Err(ReadErr::Closed)
                 }
-                if st == ERR_SSL_WOULD_BLOCK && Instant::now() < deadline {
-                    thread::sleep(Duration::from_millis(2));
-                    continue;
-                }
-                return Err("Kontrol kanalı kapandı.");
             }
-            Ok(())
         }
-        fn read_some(&mut self, buf: &mut [u8]) -> std::result::Result<usize, i32> {
-            let mut processed = 0usize;
-            let st = unsafe {
-                SSLRead(
-                    self.ctx,
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    &mut processed,
-                )
-            };
-            if processed > 0 {
-                Ok(processed)
-            } else {
-                Err(st)
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux_tls {
+        use super::{ReadErr, Result, NET};
+        use crate::native::{lib_sym, load_lib_name};
+        use std::{
+            ffi::{c_char, c_long, c_void, CString},
+            net::{TcpStream, ToSocketAddrs},
+            os::unix::io::AsRawFd,
+            ptr,
+            sync::OnceLock,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        // Dynamically loaded OpenSSL (3.x / 1.1) with full system CA & hostname verification.
+        // Avoids hard-linking libssl in DT_NEEDED to stay portable and keep glibc <= 2.35.
+        const SSL_VERIFY_PEER: i32 = 1;
+        const SSL_CTRL_MODE: i32 = 33;
+        const SSL_MODE_ENABLE_PARTIAL_WRITE: c_long = 0x1;
+        const SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER: c_long = 0x2;
+        const SSL_CTRL_SET_TLSEXT_HOSTNAME: i32 = 55;
+        const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
+        const SSL_ERROR_WANT_READ: i32 = 2;
+        const SSL_ERROR_WANT_WRITE: i32 = 3;
+
+        struct OpenSslApi {
+            tls_client_method: unsafe extern "C" fn() -> *const c_void,
+            ctx_new: unsafe extern "C" fn(*const c_void) -> *mut c_void,
+            ctx_free: unsafe extern "C" fn(*mut c_void),
+            ctx_default_verify_paths: unsafe extern "C" fn(*mut c_void) -> i32,
+            ctx_set_verify: unsafe extern "C" fn(*mut c_void, i32, *const c_void),
+            ssl_new: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+            ssl_free: unsafe extern "C" fn(*mut c_void),
+            ssl_set_fd: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+            ssl_set1_host: unsafe extern "C" fn(*mut c_void, *const c_char) -> i32,
+            ssl_ctrl: unsafe extern "C" fn(*mut c_void, i32, c_long, *mut c_void) -> c_long,
+            ssl_connect: unsafe extern "C" fn(*mut c_void) -> i32,
+            ssl_read: unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> i32,
+            ssl_write: unsafe extern "C" fn(*mut c_void, *const c_void, i32) -> i32,
+            ssl_get_error: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+            ssl_shutdown: unsafe extern "C" fn(*mut c_void) -> i32,
+        }
+
+        impl OpenSslApi {
+            fn load() -> Result<&'static Self> {
+                static SSL: OnceLock<Result<OpenSslApi>> = OnceLock::new();
+                SSL.get_or_init(|| {
+                    for name in ["libssl.so.3", "libssl.so.1.1", "libssl.so"] {
+                        let module = load_lib_name(name);
+                        if module.is_null() {
+                            continue;
+                        }
+                        macro_rules! sym {
+                            ($sym:expr, $ty:ty) => {{
+                                let ptr = lib_sym(module, $sym);
+                                if ptr.is_null() {
+                                    return Err("OpenSSL (libssl) sürümü uyumsuz.");
+                                }
+                                unsafe { std::mem::transmute::<*mut c_void, $ty>(ptr) }
+                            }};
+                        }
+                        return Ok(Self {
+                            tls_client_method: sym!(
+                                c"TLS_client_method",
+                                unsafe extern "C" fn() -> *const c_void
+                            ),
+                            ctx_new: sym!(
+                                c"SSL_CTX_new",
+                                unsafe extern "C" fn(*const c_void) -> *mut c_void
+                            ),
+                            ctx_free: sym!(c"SSL_CTX_free", unsafe extern "C" fn(*mut c_void)),
+                            ctx_default_verify_paths: sym!(
+                                c"SSL_CTX_set_default_verify_paths",
+                                unsafe extern "C" fn(*mut c_void) -> i32
+                            ),
+                            ctx_set_verify: sym!(
+                                c"SSL_CTX_set_verify",
+                                unsafe extern "C" fn(*mut c_void, i32, *const c_void)
+                            ),
+                            ssl_new: sym!(
+                                c"SSL_new",
+                                unsafe extern "C" fn(*mut c_void) -> *mut c_void
+                            ),
+                            ssl_free: sym!(c"SSL_free", unsafe extern "C" fn(*mut c_void)),
+                            ssl_set_fd: sym!(
+                                c"SSL_set_fd",
+                                unsafe extern "C" fn(*mut c_void, i32) -> i32
+                            ),
+                            ssl_set1_host: sym!(
+                                c"SSL_set1_host",
+                                unsafe extern "C" fn(*mut c_void, *const c_char) -> i32
+                            ),
+                            ssl_ctrl: sym!(
+                                c"SSL_ctrl",
+                                unsafe extern "C" fn(
+                                    *mut c_void,
+                                    i32,
+                                    c_long,
+                                    *mut c_void,
+                                ) -> c_long
+                            ),
+                            ssl_connect: sym!(
+                                c"SSL_connect",
+                                unsafe extern "C" fn(*mut c_void) -> i32
+                            ),
+                            ssl_read: sym!(
+                                c"SSL_read",
+                                unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> i32
+                            ),
+                            ssl_write: sym!(
+                                c"SSL_write",
+                                unsafe extern "C" fn(*mut c_void, *const c_void, i32) -> i32
+                            ),
+                            ssl_get_error: sym!(
+                                c"SSL_get_error",
+                                unsafe extern "C" fn(*mut c_void, i32) -> i32
+                            ),
+                            ssl_shutdown: sym!(
+                                c"SSL_shutdown",
+                                unsafe extern "C" fn(*mut c_void) -> i32
+                            ),
+                        });
+                    }
+                    Err("OpenSSL (libssl) bulunamadı.")
+                })
+                .as_ref()
+                .map_err(|e| *e)
+            }
+        }
+
+        pub(super) struct TlsStream {
+            api: &'static OpenSslApi,
+            ctx: *mut c_void,
+            ssl: *mut c_void,
+            _tcp: TcpStream,
+        }
+        unsafe impl Send for TlsStream {}
+        impl Drop for TlsStream {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.ssl.is_null() {
+                        (self.api.ssl_shutdown)(self.ssl);
+                        (self.api.ssl_free)(self.ssl);
+                    }
+                    if !self.ctx.is_null() {
+                        (self.api.ctx_free)(self.ctx);
+                    }
+                }
+            }
+        }
+        impl TlsStream {
+            pub(super) fn connect(host: &str, port: u16) -> Result<Self> {
+                let api = OpenSslApi::load()?;
+                let host_cstr = CString::new(host).map_err(|_| NET)?;
+                let addr = (host, port)
+                    .to_socket_addrs()
+                    .map_err(|_| NET)?
+                    .next()
+                    .ok_or(NET)?;
+                let tcp =
+                    TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|_| NET)?;
+                let _ = tcp.set_nodelay(true);
+                tcp.set_nonblocking(true).map_err(|_| NET)?;
+                unsafe {
+                    let ctx = (api.ctx_new)((api.tls_client_method)());
+                    if ctx.is_null() {
+                        return Err(NET);
+                    }
+                    if (api.ctx_default_verify_paths)(ctx) != 1 {
+                        (api.ctx_free)(ctx);
+                        return Err(NET);
+                    }
+                    (api.ctx_set_verify)(ctx, SSL_VERIFY_PEER, ptr::null());
+                    let ssl = (api.ssl_new)(ctx);
+                    if ssl.is_null() {
+                        (api.ctx_free)(ctx);
+                        return Err(NET);
+                    }
+                    (api.ssl_ctrl)(
+                        ssl,
+                        SSL_CTRL_MODE,
+                        SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
+                        ptr::null_mut(),
+                    );
+                    if (api.ssl_set1_host)(ssl, host_cstr.as_ptr()) != 1
+                        || (api.ssl_ctrl)(
+                            ssl,
+                            SSL_CTRL_SET_TLSEXT_HOSTNAME,
+                            TLSEXT_NAMETYPE_HOST_NAME,
+                            host_cstr.as_ptr().cast_mut().cast(),
+                        ) != 1
+                        || (api.ssl_set_fd)(ssl, tcp.as_raw_fd()) != 1
+                    {
+                        (api.ssl_free)(ssl);
+                        (api.ctx_free)(ctx);
+                        return Err(NET);
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(8);
+                    loop {
+                        let ret = (api.ssl_connect)(ssl);
+                        if ret == 1 {
+                            break;
+                        }
+                        let err = (api.ssl_get_error)(ssl, ret);
+                        if matches!(err, SSL_ERROR_WANT_READ | SSL_ERROR_WANT_WRITE)
+                            && Instant::now() < deadline
+                        {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        (api.ssl_free)(ssl);
+                        (api.ctx_free)(ctx);
+                        return Err(NET);
+                    }
+                    Ok(Self {
+                        api,
+                        ctx,
+                        ssl,
+                        _tcp: tcp,
+                    })
+                }
+            }
+            pub(super) fn write_all(&mut self, data: &[u8]) -> Result<()> {
+                let mut sent = 0usize;
+                let deadline = Instant::now() + Duration::from_secs(6);
+                while sent < data.len() {
+                    let chunk_len = (data.len() - sent).min(i32::MAX as usize) as i32;
+                    let ret = unsafe {
+                        (self.api.ssl_write)(self.ssl, data[sent..].as_ptr().cast(), chunk_len)
+                    };
+                    if ret > 0 {
+                        sent += ret as usize;
+                        continue;
+                    }
+                    let err = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
+                    if matches!(err, SSL_ERROR_WANT_READ | SSL_ERROR_WANT_WRITE)
+                        && Instant::now() < deadline
+                    {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    return Err("Kontrol kanalı kapandı.");
+                }
+                Ok(())
+            }
+            pub(super) fn read_some(&mut self, buf: &mut [u8]) -> std::result::Result<usize, ReadErr> {
+                let chunk_len = buf.len().min(i32::MAX as usize) as i32;
+                let ret = unsafe {
+                    (self.api.ssl_read)(self.ssl, buf.as_mut_ptr().cast(), chunk_len)
+                };
+                if ret > 0 {
+                    Ok(ret as usize)
+                } else {
+                    let err = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
+                    if matches!(err, SSL_ERROR_WANT_READ | SSL_ERROR_WANT_WRITE) {
+                        Err(ReadErr::WouldBlock)
+                    } else {
+                        Err(ReadErr::Closed)
+                    }
+                }
             }
         }
     }
@@ -871,8 +1161,8 @@ mod macos_impl {
                 }
                 match tls.read_some(&mut chunk) {
                     Ok(n) => raw.extend_from_slice(&chunk[..n]),
-                    Err(ERR_SSL_WOULD_BLOCK) => thread::sleep(Duration::from_millis(5)),
-                    Err(_) => return Err("WebSocket bağlantısı reddedildi."),
+                    Err(ReadErr::WouldBlock) => thread::sleep(Duration::from_millis(5)),
+                    Err(ReadErr::Closed) => return Err("WebSocket bağlantısı reddedildi."),
                 }
             };
             let head = std::str::from_utf8(&raw[..header_end])
@@ -906,11 +1196,11 @@ mod macos_impl {
                     };
                     match read_res {
                         Ok(n) => ws_buf.extend_from_slice(&buf[..n]),
-                        Err(ERR_SSL_WOULD_BLOCK) => {
+                        Err(ReadErr::WouldBlock) => {
                             thread::sleep(Duration::from_millis(3));
                             continue;
                         }
-                        Err(_) => break,
+                        Err(ReadErr::Closed) => break,
                     }
                     if ws_buf.len() > LIMIT * 2 {
                         break;
@@ -977,8 +1267,9 @@ mod macos_impl {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use macos_impl::{cover_bytes, http, Socket};
+#[cfg(unix)]
+pub use unix_impl::{cover_bytes, http, Socket};
+#[cfg(windows)]
 impl Drop for Socket {
     fn drop(&mut self) {
         unsafe {

@@ -1,6 +1,5 @@
 #[path = "game.rs"]
 mod game;
-#[cfg(any(windows, target_os = "macos"))]
 #[path = "launch.rs"]
 pub(crate) mod launch;
 use game::Details;
@@ -41,7 +40,6 @@ pub struct Profile {
 
 #[derive(Default)]
 pub struct Account {
-    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) last_game: Option<u64>,
     pub profile: Profile,
     pub profile_loading: bool,
@@ -56,7 +54,6 @@ pub struct Account {
     cooldown: Option<Instant>,
     cancel: Option<std::sync::mpsc::Sender<()>>,
     pub qr: Option<QrCode>,
-    #[cfg(any(windows, target_os = "macos"))]
     approval: Option<Approval>,
     pub library: Option<Vec<Game>>,
     pub error: Option<&'static str>,
@@ -67,7 +64,6 @@ pub struct Account {
     last_sync: Option<Instant>,
     next_sync: Option<Instant>,
 }
-#[cfg(any(windows, target_os = "macos"))]
 struct Approval {
     url: String,
     opened: Option<bool>,
@@ -107,6 +103,22 @@ fn open_approval(url: &str) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "linux")]
+fn open_approval(url: &str) -> bool {
+    if !url.starts_with("https://cloud.boosteroid.com/")
+        || url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    helper("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 enum Reply {
@@ -256,7 +268,7 @@ pub(crate) fn uuid() -> Result<String> {
     ))
 }
 #[cfg(unix)]
-fn helper(name: &str) -> Command {
+pub(crate) fn helper(name: &str) -> Command {
     // Use only fixed locations, never the user's PATH for account data.
     #[cfg(target_os = "linux")]
     if std::path::Path::new("/.flatpak-info").is_file() {
@@ -350,11 +362,9 @@ pub(crate) fn fetch_gateways_raw(session: Option<&Session>) -> Result<String> {
         _ => Err("Ağ geçidi API hatası."),
     }
 }
-#[cfg(any(windows, target_os = "macos"))]
 pub fn gateway_count(session: Option<&Session>) -> Result<usize> {
     gateways(|path| request(path, None, session))
 }
-#[cfg(any(windows, target_os = "macos", test))]
 fn gateways(send: impl FnOnce(&str) -> Result<(u16, String)>) -> Result<usize> {
     let (status, raw) = send("/api/v1/streaming/gateways")?;
     match status {
@@ -1009,10 +1019,7 @@ impl Account {
         self.persistent = true;
         match vault::load() {
             Ok(Some(s)) => {
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    self.last_game = vault::resume().map(|(id, _)| id);
-                }
+                self.last_game = vault::resume().map(|(id, _)| id);
                 self.session = Some(s);
                 self.start_profile_fetch();
                 self.refresh();
@@ -1051,7 +1058,6 @@ impl Account {
             }
         }
     }
-    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn stream_session(&self) -> Option<Session> {
         self.session_clone()
     }
@@ -1120,15 +1126,12 @@ impl Account {
         self.started
             .map(|s| QR_LIFETIME.as_secs().saturating_sub(s.elapsed().as_secs()))
     }
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn browser_status(&self) -> Option<bool> {
         self.approval.as_ref().and_then(|a| a.opened)
     }
-    #[cfg(any(windows, target_os = "macos"))]
     pub fn browser_login(&mut self) {
         self.approve_with(open_approval);
     }
-    #[cfg(any(windows, target_os = "macos"))]
     fn approve_with(&mut self, open: impl FnOnce(&str) -> bool) {
         if self.connected() {
             return;
@@ -1162,10 +1165,7 @@ impl Account {
             return;
         };
         self.qr = Some(qr);
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.approval = Some(Approval { url, opened: None });
-        }
+        self.approval = Some(Approval { url, opened: None });
         let start = Instant::now();
         self.started = Some(start);
         let (send, receive) = channel();
@@ -1197,10 +1197,7 @@ impl Account {
         self.fetching_info = false;
         self.cancel = None;
         self.qr = None;
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.approval = None;
-        }
+        self.approval = None;
         self.started = None;
         match result {
             Ok(Reply::Authorized(session)) => {
@@ -1350,7 +1347,6 @@ fn qr_local_lifecycle() {
     assert!(!account.connected());
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn browser_login_reuses_qr_until_cancel_or_timeout() {
     let mut account = Account::default();
@@ -1378,7 +1374,6 @@ fn browser_login_reuses_qr_until_cancel_or_timeout() {
     assert!(account.approval.is_none() && account.pending.is_none());
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn browser_login_clears_rejected_link_and_cannot_log_out() {
     let mut account = Account::default();
