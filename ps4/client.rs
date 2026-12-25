@@ -3,7 +3,7 @@ extern crate alloc;
 mod rtc;
 mod cloud;
 use cloud::{Active,active};
-use alloc::{string::{String,ToString},vec::Vec,format};
+use alloc::{string::{String,ToString},vec,vec::Vec,format};
 use serde_json::{Value,json};
 use qrcodegen::{QrCode,QrCodeEcc};
 
@@ -712,8 +712,249 @@ fn parse_ps4_changelog(v:&Value,max_releases:usize)->Vec<ChangelogEntry>{
     entries.sort_by(|a,b|b.0.cmp(&a.0));
     entries.into_iter().take(max_releases).map(|(_,e)|e).collect()
 }
+const PROFILE_PATHS:[&str;5]=[
+    "/api/v1/user/profile",
+    "/api/v1/users/profile",
+    "/api/v1/user",
+    "/api/v1/auth/user",
+    "/api/v1/auth/me",
+];
+const SUB_PATHS:[&str;5]=[
+    "/api/v1/billing/subscriptions",
+    "/api/v1/user/subscription",
+    "/api/v1/user/subscriptions",
+    "/api/v1/subscriptions/current",
+    "/api/v1/subscriptions",
+];
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+struct Profile {
+    loaded:bool,
+    display_name:String,
+    email:String,
+    country:String,
+    subscription_active:Option<bool>,
+    subscription_plan:String,
+    subscription_status:String,
+    subscription_until:String,
+}
+fn base64url_decode_ps4(input:&str)->Option<Vec<u8>>{
+    let mut out=Vec::with_capacity(input.len()*3/4);
+    let mut buf=0u32;
+    let mut bits=0u32;
+    for b in input.bytes(){
+        let val=match b{
+            b'A'..=b'Z'=>b-b'A',
+            b'a'..=b'z'=>b-b'a'+26,
+            b'0'..=b'9'=>b-b'0'+52,
+            b'-'|b'+'=>62,
+            b'_'|b'/'=>63,
+            b'='=>break,
+            _=>return None,
+        } as u32;
+        buf=(buf<<6)|val;
+        bits+=6;
+        if bits>=8{
+            bits-=8;
+            out.push(((buf>>bits)&0xff) as u8);
+        }
+    }
+    Some(out)
+}
+fn unix_to_dmy_ps4(raw:i64)->Option<String>{
+    if raw<=0{return None}
+    let secs=if raw>100_000_000_000{raw/1000}else{raw};
+    if !(946_684_800..=4_102_444_800).contains(&secs){return None}
+    let z=secs/86_400+719_468;
+    let era=if z>=0{z}else{z-146_096}/146_097;
+    let doe=z-era*146_097;
+    let yoe=(doe-doe/1460+doe/36524-doe/146_096)/365;
+    let mut y=yoe+era*400;
+    let doy=doe-(365*yoe+yoe/4-yoe/100);
+    let mp=(5*doy+2)/153;
+    let d=doy-(153*mp+2)/5+1;
+    let m=if mp<10{mp+3}else{mp-9};
+    if m<=2{y+=1;}
+    Some(format!("{d:02}.{m:02}.{y:04}"))
+}
+fn format_date_ps4(v:&Value)->Option<String>{
+    if let Some(s)=v.as_str(){
+        let t=s.trim();
+        let b=t.as_bytes();
+        if b.len()>=10 && b[4]==b'-' && b[7]==b'-'
+            && b[..4].iter().all(u8::is_ascii_digit)
+            && b[5..7].iter().all(u8::is_ascii_digit)
+            && b[8..10].iter().all(u8::is_ascii_digit){
+            return Some(format!("{}.{}.{}",&t[8..10],&t[5..7],&t[..4]));
+        }
+        if let Ok(n)=t.parse::<i64>(){
+            return unix_to_dmy_ps4(n);
+        }
+        return None;
+    }
+    v.as_i64().and_then(unix_to_dmy_ps4)
+}
+fn clean_profile_text_ps4(v:&Value,max:usize)->Option<String>{
+    let s=v.as_str()?.trim();
+    if s.is_empty() || s.chars().any(char::is_control){return None}
+    Some(s.chars().take(max).collect())
+}
+fn parse_sub_status_ps4(v:&Value)->Option<(bool,&'static str)>{
+    let s=v.as_str()?.trim().to_ascii_uppercase();
+    match s.as_str(){
+        "ACTIVE"|"PAID"|"VALID"|"ENABLED"|"SUBSCRIBED"|"SUCCEEDED"=>Some((true,"Aktif")),
+        "TRIAL"|"TRIALING"=>Some((true,"Deneme")),
+        "CANCELLED"|"CANCELED"=>Some((false,"İptal Edildi")),
+        "EXPIRED"|"ENDED"|"OVERDUE"=>Some((false,"Süresi Doldu")),
+        "INACTIVE"|"NONE"|"FREE"|"UNPAID"|"PAST_DUE"|"SUSPENDED"|"DISABLED"=>Some((false,"Abonelik Yok")),
+        _=>None,
+    }
+}
+fn pick_best_subscription_ps4(profile:&mut Profile,arr:&[Value]){
+    let mut active_cand:Option<&Value>=None;
+    let mut fallback_cand:Option<&Value>=None;
+    for item in arr.iter().take(16){
+        if !item.is_object(){continue}
+        if fallback_cand.is_none(){fallback_cand=Some(item);}
+        let is_act=["isActive","is_active","active"].iter()
+            .find_map(|k|item.get(*k).and_then(Value::as_bool))
+            .or_else(||["status","state"].iter()
+                .find_map(|k|item.get(*k).and_then(parse_sub_status_ps4).map(|(a,_)|a)))
+            .unwrap_or(false);
+        if is_act{active_cand=Some(item);break}
+    }
+    if let Some(best)=active_cand.or(fallback_cand){
+        profile.merge_subscription_obj(best);
+    }
+}
+impl Profile {
+    fn from_jwt(authorization:&str)->Self{
+        let mut p=Self::default();
+        let token=authorization.strip_prefix("Bearer ")
+            .or_else(||authorization.strip_prefix("bearer "))
+            .unwrap_or(authorization).trim();
+        let mut parts=token.split('.');
+        let (_,Some(payload),Some(_))=(parts.next(),parts.next(),parts.next()) else {return p};
+        let Some(bytes)=base64url_decode_ps4(payload) else {return p};
+        if let Ok(v)=serde_json::from_slice::<Value>(&bytes){
+            p.merge_json(&v);
+        }
+        p
+    }
+    fn merge_subscription_obj(&mut self,obj:&Value){
+        if !obj.is_object(){return}
+        if self.subscription_plan.is_empty(){
+            for k in ["planName","plan_name","tariffName","tariff_name","subscriptionName",
+                      "subscription_name","packageName","package_name","productName","product_name","tier"]{
+                if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,64)){
+                    self.subscription_plan=s;break;
+                }
+            }
+            if self.subscription_plan.is_empty(){
+                for nested in ["plan","tariff","package","product"]{
+                    let Some(sub)=obj.get(nested) else {continue};
+                    if sub.is_object(){
+                        for k in ["name","title","displayName","label","slug"]{
+                            if let Some(s)=sub.get(k).and_then(|x|clean_profile_text_ps4(x,64)){
+                                self.subscription_plan=s;break;
+                            }
+                        }
+                    }else if let Some(s)=clean_profile_text_ps4(sub,64){
+                        self.subscription_plan=s;
+                    }
+                    if !self.subscription_plan.is_empty(){break}
+                }
+            }
+        }
+        if self.subscription_active.is_none(){
+            for k in ["isActive","is_active","active","hasSubscription","has_subscription",
+                      "hasActiveSubscription","has_active_subscription","isSubscribed","is_subscribed","subscribed"]{
+                if let Some(flag)=obj.get(k).and_then(Value::as_bool){
+                    self.subscription_active=Some(flag);
+                    if self.subscription_status.is_empty(){
+                        self.subscription_status=String::from(if flag{"Aktif"}else{"Abonelik Yok"});
+                    }
+                    break;
+                }
+            }
+        }
+        for k in ["status","state","subscriptionStatus","subscription_status"]{
+            if let Some((active,label))=obj.get(k).and_then(parse_sub_status_ps4){
+                if self.subscription_active.is_none(){self.subscription_active=Some(active);}
+                if self.subscription_status.is_empty()
+                    || matches!(self.subscription_status.as_str(),"Aktif"|"Abonelik Yok"){
+                    self.subscription_status=String::from(label);
+                }
+                break;
+            }
+        }
+        if self.subscription_until.is_empty(){
+            for k in ["expiresAt","expires_at","endDate","end_date","validUntil","valid_until",
+                      "activeUntil","active_until","nextBillingDate","next_billing_date",
+                      "renewalDate","renewal_date","periodEnd","period_end","expiredAt","expired_at"]{
+                if let Some(d)=obj.get(k).and_then(format_date_ps4){
+                    self.subscription_until=d;break;
+                }
+            }
+        }
+    }
+    fn merge_json(&mut self,root:&Value){
+        let mut nodes=vec![root];
+        let unwrapped=data(root);
+        if !core::ptr::eq(unwrapped,root){nodes.push(unwrapped);}
+        for key in ["user","profile","account","user_data","userData"]{
+            if let Some(c)=root.get(key).filter(|x|x.is_object()){nodes.push(c);}
+            if let Some(c)=unwrapped.get(key).filter(|x|x.is_object()){nodes.push(c);}
+        }
+        for obj in &nodes{
+            if self.display_name.is_empty(){
+                for k in ["displayName","display_name","fullName","full_name","name",
+                          "nickname","username","preferred_username"]{
+                    if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,64)){
+                        self.display_name=s;break;
+                    }
+                }
+                if self.display_name.is_empty(){
+                    let first=obj.get("firstName").and_then(|x|clean_profile_text_ps4(x,32))
+                        .or_else(||obj.get("first_name").and_then(|x|clean_profile_text_ps4(x,32)));
+                    let last=obj.get("lastName").and_then(|x|clean_profile_text_ps4(x,32))
+                        .or_else(||obj.get("last_name").and_then(|x|clean_profile_text_ps4(x,32)));
+                    let full=[first,last].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                    if !full.is_empty(){self.display_name=full;}
+                }
+            }
+            if self.email.is_empty(){
+                for k in ["email","mail","userEmail","user_email"]{
+                    if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,80)){
+                        if s.contains('@'){self.email=s;break;}
+                    }
+                }
+            }
+            if self.country.is_empty(){
+                for k in ["countryName","country_name","country","countryCode","country_code","region","locale"]{
+                    if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,40)){
+                        self.country=s;break;
+                    }
+                }
+            }
+            self.merge_subscription_obj(obj);
+            for sub_key in ["activeSubscription","active_subscription","currentSubscription",
+                            "current_subscription","subscription","membership","billing"]{
+                if let Some(sub)=obj.get(sub_key).filter(|x|x.is_object()){
+                    self.merge_subscription_obj(sub);
+                }
+            }
+            for arr_key in ["subscriptions","items","results"]{
+                if let Some(arr)=obj.get(arr_key).and_then(Value::as_array){
+                    pick_best_subscription_ps4(self,arr);
+                }
+            }
+        }
+        if let Some(arr)=unwrapped.as_array(){pick_best_subscription_ps4(self,arr);}
+        else if let Some(arr)=root.as_array(){pick_best_subscription_ps4(self,arr);}
+    }
+}
 #[derive(Clone,Copy,PartialEq,Debug)]
-enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,VerifyLive,UpdateCheck,Gateways,PingTest}
+enum Request {Login,Collections,Page(u64),Info(u64),Renew,Active,Live,VerifyLive,UpdateCheck,Gateways,PingTest,Profile(usize),Subscription(usize)}
 fn pending(status:i32,body:&Value)->bool{
     matches!(status,202|204) || (status==401 && num(body,&["error_code"])==940199 && num(body,&["error_number"])==10000119)
 }
@@ -729,6 +970,8 @@ fn route(r:Request,page:usize,code:&str,s:&Session)->(String,String,bool){
         Request::Page(0)=>(format!("{APPS}/installed?page={page}&paginate={LIMIT}"),String::new(),true),
         Request::Page(id)=>(format!("{APPS}?collection={id}&page={page}&paginate={LIMIT}"),String::new(),true),
         Request::Gateways=>(String::from("/api/v1/streaming/gateways"),String::new(),true),
+        Request::Profile(i)=>(String::from(PROFILE_PATHS[i.min(PROFILE_PATHS.len()-1)]),String::new(),true),
+        Request::Subscription(i)=>(String::from(SUB_PATHS[i.min(SUB_PATHS.len()-1)]),String::new(),true),
         Request::UpdateCheck|Request::PingTest=>(String::new(),String::new(),false),
     }
 }
@@ -913,5 +1156,40 @@ mod tests {
         assert_eq!(outer.store,"Ubisoft Connect");
         let none=game(&json!({"id":6,"name":"Unknown","genres":["RPG"]})).unwrap();
         assert!(none.store.is_empty());
+    }
+    #[test] fn profile_and_subscription_parsing_ps4(){
+        let mut p=Profile::default();
+        p.merge_json(&json!({"data":{
+            "displayName":"Ada Lovelace",
+            "email":"ada@example.com",
+            "countryCode":"TR",
+            "subscription":{"planName":"Ultra","isActive":true,"status":"ACTIVE","expiresAt":"2027-01-15T12:00:00Z"}
+        }}));
+        assert_eq!(p.display_name,"Ada Lovelace");
+        assert_eq!(p.email,"ada@example.com");
+        assert_eq!(p.country,"TR");
+        assert_eq!(p.subscription_active,Some(true));
+        assert_eq!(p.subscription_status,"Aktif");
+        assert_eq!(p.subscription_plan,"Ultra");
+        assert_eq!(p.subscription_until,"15.01.2027");
+
+        let mut exp=Profile::default();
+        exp.merge_json(&json!({"isActive":false,"status":"EXPIRED"}));
+        assert_eq!(exp.subscription_active,Some(false));
+        assert_eq!(exp.subscription_status,"Süresi Doldu");
+
+        let mut arr=Profile::default();
+        arr.merge_json(&json!({"subscriptions":[
+            {"planName":"Old","isActive":false,"status":"EXPIRED"},
+            {"plan":{"name":"Standard"},"status":"ACTIVE","expiresAt":"2026-12-31T00:00:00Z"}
+        ]}));
+        assert_eq!(arr.subscription_active,Some(true));
+        assert_eq!(arr.subscription_plan,"Standard");
+        assert_eq!(arr.subscription_until,"31.12.2026");
+
+        let jwt=Profile::from_jwt("Bearer aaa.eyJuYW1lIjoiSldUIFVzZXIiLCJlbWFpbCI6Imp3dEBleGFtcGxlLmNvbSIsImNvdW50cnkiOiJERSJ9.ccc");
+        assert_eq!(jwt.display_name,"JWT User");
+        assert_eq!(jwt.email,"jwt@example.com");
+        assert_eq!(jwt.country,"DE");
     }
 }

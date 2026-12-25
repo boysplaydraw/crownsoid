@@ -166,6 +166,9 @@ struct State {
     update_info: Option<UpdateInfo>,
     changelog: Vec<ChangelogEntry>,
     update_checked: bool,
+    profile: Profile,
+    profile_started: bool,
+    profile_fetching: bool,
 }
 
 impl Default for State {
@@ -247,6 +250,9 @@ impl Default for State {
                 ],
             }],
             update_checked: false,
+            profile: Profile::default(),
+            profile_started: false,
+            profile_fetching: false,
         }
     }
 }
@@ -277,6 +283,9 @@ impl State {
         self.qr = None;
         self.code.clear();
         self.active = None;
+        self.profile = Profile::default();
+        self.profile_started = false;
+        self.profile_fetching = false;
         let mut bytes = [0u8; 16];
         if unsafe { entropy(bytes.as_mut_ptr()) } < 0 || bytes == [0; 16] {
             self.note("Güvenli giriş kodu üretilemedi.");
@@ -681,7 +690,7 @@ impl State {
             let status = unsafe { poll_request(&mut data, &mut len) };
             if status < 0 { return; }
             self.worker = None;
-            if epoch == self.epoch || matches!(r, Request::UpdateCheck | Request::PingTest) {
+            if epoch == self.epoch || matches!(r, Request::UpdateCheck | Request::PingTest | Request::Profile(_) | Request::Subscription(_)) {
                 let body = unsafe { slice::from_raw_parts(data, len as usize) };
                 let value = serde_json::from_slice(body).unwrap_or(Value::Null);
                 self.reply(r, status, value);
@@ -718,10 +727,67 @@ impl State {
                 self.queued = Some(Request::UpdateCheck);
             }
         }
+        if self.connected() && !self.profile_started && self.worker.is_none() && self.queued.is_none() && self.qr.is_none() && !self.blocked {
+            self.start_profile_fetch();
+        }
         if let Some(next) = self.queued.take() { self.send(next); }
+    }
+    fn start_profile_fetch(&mut self) {
+        if !self.connected() { return; }
+        self.profile = Profile::from_jwt(&self.session.auth);
+        self.profile_started = true;
+        self.profile_fetching = true;
+        self.redraw = true;
+        self.queued = Some(Request::Profile(0));
     }
     fn reply(&mut self, r: Request, status: i32, v: Value) {
         self.redraw = true;
+        if let Request::Profile(i) = r {
+            if matches!(status, 401 | 403 | 429) {
+                self.profile.loaded = true;
+                self.profile_fetching = false;
+                return;
+            }
+            if status == 200 {
+                self.profile.merge_json(&v);
+                if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() {
+                    self.queued = Some(Request::Subscription(0));
+                } else {
+                    self.profile.loaded = true;
+                    self.profile_fetching = false;
+                }
+            } else if i + 1 < PROFILE_PATHS.len() {
+                self.queued = Some(Request::Profile(i + 1));
+            } else if self.profile.subscription_active.is_none() || self.profile.subscription_plan.is_empty() {
+                self.queued = Some(Request::Subscription(0));
+            } else {
+                self.profile.loaded = true;
+                self.profile_fetching = false;
+            }
+            return;
+        }
+        if let Request::Subscription(i) = r {
+            if matches!(status, 401 | 403 | 429) {
+                self.profile.loaded = true;
+                self.profile_fetching = false;
+                return;
+            }
+            if status == 200 {
+                self.profile.merge_json(&v);
+                if self.profile.subscription_active.is_some() || i + 1 >= SUB_PATHS.len() {
+                    self.profile.loaded = true;
+                    self.profile_fetching = false;
+                } else {
+                    self.queued = Some(Request::Subscription(i + 1));
+                }
+            } else if i + 1 < SUB_PATHS.len() {
+                self.queued = Some(Request::Subscription(i + 1));
+            } else {
+                self.profile.loaded = true;
+                self.profile_fetching = false;
+            }
+            return;
+        }
         if r == Request::UpdateCheck {
             if status == 200 {
                 let parsed = parse_ps4_changelog(&v, 3);
@@ -890,7 +956,7 @@ impl State {
                     self.note("Ayrıntılar alınamadı.");
                 }
             }
-            Request::Active | Request::Live | Request::VerifyLive | Request::UpdateCheck | Request::Gateways | Request::PingTest => {}
+            Request::Active | Request::Live | Request::VerifyLive | Request::UpdateCheck | Request::Gateways | Request::PingTest | Request::Profile(_) | Request::Subscription(_) => {}
         }
     }
     fn kbd_row_len(&self) -> usize {
@@ -1336,6 +1402,7 @@ impl State {
 
             // Hesap (tab == 4)
             0 if self.tab == 4 => { self.confirm = true; }
+            2 if self.tab == 4 => { self.start_profile_fetch(); }
             3 if self.tab == 4 => { self.saved = save(Some(&self.session)); self.redraw = true; }
 
             // Library / My Library / Install 3-column grid (tab < 3)
@@ -1986,62 +2053,104 @@ impl State {
 
     fn draw_account(&self) {
         text(MAIN_X, 62, 52, true, 700, FG, "Hesap");
-        text(MAIN_X, 134, 24, false, 1100, DIM, "Boosteroid bağlantı durumu, kayıt güvenliği ve yayın motoru.");
+        text(MAIN_X, 134, 24, false, 1100, DIM, "Boosteroid profil bilgileri, abonelik durumu, kayıt güvenliği ve yayın motoru.");
 
-        // Hero connected card
-        rbox(MAIN_X, 198, MAIN_W, 136, 18, CARD, 255);
-        rborder(MAIN_X, 198, MAIN_W, 136, 18, BORDER, 255);
+        let left_w = 690;
+        let right_x = MAIN_X + left_w + 24;
+        let right_w = MAIN_W - left_w - 24;
+
+        // Left column: Hero connected card + save warning + engine + logout
+        rbox(MAIN_X, 198, left_w, 136, 18, CARD, 255);
+        rborder(MAIN_X, 198, left_w, 136, 18, BORDER, 255);
         dot(MAIN_X + 42, 248, 8, MINT);
-        text(MAIN_X + 66, 230, 34, true, 900, FG, "Boosteroid hesabın bağlı");
+        text(MAIN_X + 66, 230, 32, true, left_w - 96, FG, "Boosteroid hesabın bağlı");
         text(
             MAIN_X + 66,
             280,
-            22,
+            20,
             false,
-            1300,
+            left_w - 96,
             if self.saved { DIM } else { WARN },
             if self.saved {
                 "Oturum bu PS4 konsolunda güvenli şekilde saklanıyor."
             } else {
-                "Oturum kaydedilemedi. Uygulama kapanınca tekrar giriş gerekir."
+                "Oturum kaydedilemedi. Kapanınca tekrar giriş gerekir."
             },
         );
 
         if !self.saved {
-            rbox(MAIN_X, 354, MAIN_W, 74, 14, DANGER_BG, 255);
-            rborder(MAIN_X, 354, MAIN_W, 74, 14, DANGER_FG, 180);
+            rbox(MAIN_X, 354, left_w, 72, 14, DANGER_BG, 255);
+            rborder(MAIN_X, 354, left_w, 72, 14, DANGER_FG, 180);
             text(
-                MAIN_X + 30,
-                378,
-                22,
+                MAIN_X + 26,
+                377,
+                19,
                 true,
-                1380,
+                left_w - 52,
                 WARN,
-                &format!("Kayıt doğrulanamadı (0x{:08X}). Üçgen ile tekrar dene.", unsafe { storage_status() }),
+                &format!("Kayıt doğrulanamadı (0x{:08X}). Üçgen ile dene.", unsafe { storage_status() }),
             );
         }
 
-        let eng_y = if self.saved { 360 } else { 452 };
-        rbox(MAIN_X, eng_y, MAIN_W, 128, 16, CARD, 255);
-        rborder(MAIN_X, eng_y, MAIN_W, 128, 16, BORDER, 255);
-        text(MAIN_X + 34, eng_y + 24, 24, true, 500, MINT, "Yayın Motoru");
-        text(MAIN_X + 34, eng_y + 62, 24, false, 1360, FG, "PS4 Yerel WebRTC  •  OpenH264 / Videodec2  •  Opus FEC/PLC  •  USB Klavye/Fare");
-        text(MAIN_X + 34, eng_y + 96, 18, false, 1360, MUTED, "PC yardımcısı gerekmez — tüm TLS, DTLS-SRTP ve medya çözümleme PS4 üzerinde çalışır.");
+        let eng_y = if self.saved { 360 } else { 446 };
+        rbox(MAIN_X, eng_y, left_w, 138, 16, CARD, 255);
+        rborder(MAIN_X, eng_y, left_w, 138, 16, BORDER, 255);
+        text(MAIN_X + 32, eng_y + 22, 23, true, left_w - 64, MINT, "Yayın Motoru");
+        text(MAIN_X + 32, eng_y + 60, 20, false, left_w - 64, FG, "PS4 Yerel WebRTC • OpenH264 / Videodec2 • Opus");
+        text(MAIN_X + 32, eng_y + 96, 17, false, left_w - 64, MUTED, "PC gerekmez — tüm TLS, DTLS-SRTP ve çözümleme PS4 üzerinde.");
 
-        let out_y = eng_y + 158;
-        rbox(MAIN_X, out_y, 520, 78, 14, if self.confirm { 0x5c2429 } else { DANGER_BG }, 255);
-        rborder(MAIN_X, out_y, 520, 78, 14, DANGER_FG, 220);
+        let out_y = eng_y + 162;
+        rbox(MAIN_X, out_y, 420, 74, 14, if self.confirm { 0x5c2429 } else { DANGER_BG }, 255);
+        rborder(MAIN_X, out_y, 420, 74, 14, DANGER_FG, 220);
         text_center(
-            MAIN_X + 260,
-            out_y + 24,
-            28,
+            MAIN_X + 210,
+            out_y + 22,
+            26,
             true,
             DANGER_FG,
             if self.confirm { "Çıkışı onaylıyor musun?" } else { "Oturumu kapat" },
         );
         if self.confirm {
-            text(MAIN_X + 550, out_y + 27, 22, false, 800, WARN, "Çarpı: Onayla   •   Daire: Vazgeç");
+            text(MAIN_X + 440, out_y + 26, 20, false, 260, WARN, "Çarpı: Evet • Daire: Hayır");
         }
+
+        // Right column: Profile & Subscription card
+        rbox(right_x, 198, right_w, 520, 18, CARD, 255);
+        rborder(right_x, 198, right_w, 520, 18, BORDER, 255);
+        text(right_x + 32, 228, 28, true, right_w - 220, FG, "Hesap Profili");
+
+        let p = &self.profile;
+        let (badge_txt, badge_bg, badge_fg) = if self.profile_fetching || !p.loaded {
+            ("Yükleniyor…", CARD_HI, DIM)
+        } else if p.subscription_active == Some(true) {
+            (if p.subscription_status.is_empty() { "Aktif" } else { p.subscription_status.as_str() }, MINT_BG, MINT)
+        } else if p.subscription_active == Some(false) {
+            (if p.subscription_status.is_empty() { "Abonelik Yok" } else { p.subscription_status.as_str() }, DANGER_BG, WARN)
+        } else {
+            ("Bilinmiyor", CARD_HI, MUTED)
+        };
+        let bw = (text_px(18, true, badge_txt) + 34).max(118);
+        rbox(right_x + right_w - 32 - bw, 224, bw, 38, 10, badge_bg, 255);
+        rborder(right_x + right_w - 32 - bw, 224, bw, 38, 10, badge_fg, 190);
+        text_center(right_x + right_w - 32 - bw / 2, 232, 18, true, badge_fg, badge_txt);
+
+        box_at(right_x + 32, 284, right_w - 64, 1, DIVIDER);
+        let draw_row = |y: i32, lbl: &str, val: &str, val_color: u32| {
+            text(right_x + 32, y, 21, false, 180, MUTED, lbl);
+            text(right_x + 216, y, 22, true, right_w - 248, val_color, val);
+        };
+        draw_row(312, "Kullanıcı", if p.display_name.is_empty() { "—" } else { &p.display_name }, FG);
+        draw_row(362, "E-posta", if p.email.is_empty() { "—" } else { &p.email }, FG);
+        draw_row(412, "Bölge", if p.country.is_empty() { "—" } else { &p.country }, FG);
+
+        box_at(right_x + 32, 466, right_w - 64, 1, DIVIDER);
+        text(right_x + 32, 488, 18, true, 300, MINT, "ABONELİK");
+        let sub_status = if p.subscription_status.is_empty() { badge_txt } else { &p.subscription_status };
+        let sub_color = if p.subscription_active == Some(true) { MINT } else if p.subscription_active == Some(false) { WARN } else { DIM };
+        draw_row(528, "Durum", sub_status, sub_color);
+        draw_row(578, "Plan", if p.subscription_plan.is_empty() { "—" } else { &p.subscription_plan }, FG);
+        draw_row(628, "Geçerlilik", if p.subscription_until.is_empty() { "—" } else { &p.subscription_until }, FG);
+        text(right_x + 32, 678, 17, false, right_w - 64, MUTED, "Kare: Profil ve abonelik bilgilerini yenile");
     }
 
     fn draw_library_grid(&self) {
@@ -2455,7 +2564,7 @@ impl State {
             let hints: &[(&str, &str)] = if self.confirm {
                 &[("Çarpı", "Onayla"), ("Daire", "Vazgeç")]
             } else {
-                &[("Çarpı", "Oturumu kapat"), ("Üçgen", "Kaydı dene"), ("L1/R1", "Sekme"), ("Daire", "Geri")]
+                &[("Çarpı", "Oturumu kapat"), ("Kare", "Profili yenile"), ("Üçgen", "Kaydı dene"), ("L1/R1", "Sekme"), ("Daire", "Geri")]
             };
             self.draw_footer(hints);
         } else if let Some(g) = &self.details {

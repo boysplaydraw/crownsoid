@@ -58,6 +58,9 @@ public final class MainActivity extends Activity {
     private String speedStatus="";
     private boolean speedRunning;
     private final ExecutorService updateExecutor=Executors.newSingleThreadExecutor();
+    private final ExecutorService profileExecutor=Executors.newSingleThreadExecutor();
+    private Cloud.Profile accountProfile;
+    private boolean profileLoading;
     private Updater.ReleaseInfo availableUpdate;
     private List<Updater.ReleaseNotes> releaseChangelog=Collections.emptyList();
     private String updateStatus="";
@@ -184,7 +187,22 @@ public final class MainActivity extends Activity {
     private AlertDialog authPrompt;
     private void signOut(){
         if(launch!=null)releaseGame();
-        cloud.logout();activeGame=null;cache.clear();search="";Arrays.fill(positions,0);tab=0;login();
+        cloud.logout();accountProfile=null;profileLoading=false;activeGame=null;cache.clear();search="";Arrays.fill(positions,0);tab=0;login();
+    }
+    private void fetchAccountProfile(boolean force){
+        if(!cloud.signedIn())return;
+        if(!force && (profileLoading || (accountProfile!=null && accountProfile.loaded)))return;
+        profileLoading=true;
+        if("settings".equals(screen) && settingsTab==4)settings();
+        profileExecutor.execute(()->{
+            Cloud.Profile loaded=cloud.fetchProfile();
+            ui.post(()->{
+                if(isDestroyed())return;
+                accountProfile=loaded;
+                profileLoading=false;
+                if("settings".equals(screen))settings();
+            });
+        });
     }
     private void authError(){
         if(authPrompt!=null && authPrompt.isShowing())return;
@@ -740,6 +758,7 @@ public final class MainActivity extends Activity {
             startupUpdateChecked=true;
             if(prefs.getBoolean("auto_update",true))checkForUpdates(true);
         }
+        fetchAccountProfile(false);
         if(availableUpdate!=null){
             LinearLayout updBar=row();
             updBar.setBackground(box(MINT_BG,MINT,12));
@@ -1466,6 +1485,39 @@ public final class MainActivity extends Activity {
         hp.bottomMargin=dp(6);
         page.addView(header,hp);
 
+        if(cloud.signedIn()){
+            LinearLayout profBar=row();
+            profBar.setBackground(box(CARD,BORDER,12));
+            profBar.setPadding(dp(10),dp(6),dp(10),dp(6));
+            profBar.setClickable(true);
+            profBar.setFocusable(true);
+            profBar.setOnClickListener(v->{settingsTab=4;settings();});
+            Cloud.Profile p=accountProfile;
+            String who=p!=null && !p.displayName.isEmpty()?p.displayName:
+                (p!=null && !p.email.isEmpty()?p.email:"Boosteroid hesabı");
+            TextView whoView=text(who,13,INK);
+            whoView.setTypeface(Typeface.DEFAULT_BOLD);
+            whoView.setSingleLine(true);
+            profBar.addView(whoView,new LinearLayout.LayoutParams(0,-2,1));
+            String subTxt;int subBg,subFg;
+            if(profileLoading || (p==null || !p.loaded)){
+                subTxt="Profil yükleniyor…";subBg=SIDEBAR;subFg=SOFT;
+            }else if(Boolean.TRUE.equals(p.subscriptionActive)){
+                String st=p.subscriptionStatus.isEmpty()?"Aktif":p.subscriptionStatus;
+                subTxt=p.subscriptionPlan.isEmpty()?st:st+" • "+p.subscriptionPlan;
+                subBg=MINT_BG;subFg=MINT;
+            }else if(Boolean.FALSE.equals(p.subscriptionActive)){
+                subTxt=p.subscriptionStatus.isEmpty()?"Abonelik Yok":p.subscriptionStatus;
+                subBg=DANGER_BG;subFg=WARN;
+            }else{
+                subTxt="Abonelik bilgisi yok";subBg=SIDEBAR;subFg=MUTED;
+            }
+            profBar.addView(badge(subTxt,subBg,subFg),new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout.LayoutParams pbp=new LinearLayout.LayoutParams(-1,-2);
+            pbp.bottomMargin=dp(6);
+            page.addView(profBar,pbp);
+        }
+
         LinearLayout tabBar=row();
         tabBar.setBackground(box(SIDEBAR,BORDER,12));
         tabBar.setPadding(dp(4),dp(4),dp(4),dp(4));
@@ -2148,6 +2200,50 @@ public final class MainActivity extends Activity {
         desc.setPadding(dp(2),dp(10),dp(2),0);
         brandCard.addView(desc);
         panel.addView(brandCard,cardMargin());
+
+        // Hesap Profili & Abonelik
+        if(cloud.signedIn()){
+            LinearLayout profCard=settingCard("Hesap Profili & Abonelik");
+            Cloud.Profile p=accountProfile;
+            String badgeTxt;int badgeBg,badgeFg;
+            if(profileLoading || p==null || !p.loaded){
+                badgeTxt="Yükleniyor…";badgeBg=SIDEBAR;badgeFg=SOFT;
+            }else if(Boolean.TRUE.equals(p.subscriptionActive)){
+                badgeTxt=p.subscriptionStatus.isEmpty()?"Aktif":p.subscriptionStatus;
+                badgeBg=MINT_BG;badgeFg=MINT;
+            }else if(Boolean.FALSE.equals(p.subscriptionActive)){
+                badgeTxt=p.subscriptionStatus.isEmpty()?"Abonelik Yok":p.subscriptionStatus;
+                badgeBg=DANGER_BG;badgeFg=WARN;
+            }else{
+                badgeTxt="Bilinmiyor";badgeBg=SIDEBAR;badgeFg=MUTED;
+            }
+            LinearLayout bWrap=row();
+            bWrap.setPadding(dp(2),0,dp(2),dp(6));
+            bWrap.addView(badge(badgeTxt,badgeBg,badgeFg),new LinearLayout.LayoutParams(-2,-2));
+            profCard.addView(bWrap);
+            String userVal=p!=null && !p.displayName.isEmpty()?p.displayName:"—";
+            String mailVal=p!=null && !p.email.isEmpty()?p.email:"—";
+            String countryVal=p!=null && !p.country.isEmpty()?p.country:"—";
+            String statusVal=p!=null && !p.subscriptionStatus.isEmpty()?p.subscriptionStatus:badgeTxt;
+            String planVal=p!=null && !p.subscriptionPlan.isEmpty()?p.subscriptionPlan:"—";
+            String untilVal=p!=null && !p.subscriptionUntil.isEmpty()?p.subscriptionUntil:"—";
+            String profInfo="• Kullanıcı: "+userVal+"\n"
+                +"• E-posta: "+mailVal+"\n"
+                +"• Bölge: "+countryVal+"\n"
+                +"• Abonelik: "+statusVal+"\n"
+                +"• Plan: "+planVal+"\n"
+                +"• Geçerlilik: "+untilVal;
+            TextView profTxt=text(profInfo,13,SOFT);
+            profTxt.setLineSpacing(dp(2),1.25f);
+            profTxt.setPadding(dp(2),0,dp(2),dp(8));
+            profCard.addView(profTxt);
+            LinearLayout profActions=row();
+            cell(profActions,button(profileLoading?"Yenileniyor…":"Profili yenile",()->{
+                if(!profileLoading)fetchAccountProfile(true);
+            }));
+            profCard.addView(profActions);
+            panel.addView(profCard,cardMargin());
+        }
 
         // Güncelleme (GitHub)
         LinearLayout updCard=settingCard("Güncelleme (GitHub)");

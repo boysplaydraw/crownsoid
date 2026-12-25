@@ -630,4 +630,45 @@ public class ProtocolTest {
         assertEquals("v0.1.18",log.get(0).tag);
         assertEquals("v0.1.16",log.get(1).tag);
     }
+    @Test public void parsesProfileAndSubscriptionFromJwtAndJson(){
+        // Active Ultra subscription with ISO date + user info
+        Cloud.Profile active=new Cloud.Profile();
+        active.mergeJson(obj("data",obj(
+            "displayName","Ada Lovelace",
+            "email","ada@example.com",
+            "countryCode","TR",
+            "subscription",obj("planName","Ultra","isActive",true,"status","ACTIVE","expiresAt","2027-01-15T12:00:00Z")
+        )));
+        assertEquals("Ada Lovelace",active.displayName);
+        assertEquals("ada@example.com",active.email);
+        assertEquals("TR",active.country);
+        assertEquals(Boolean.TRUE,active.subscriptionActive);
+        assertEquals("Aktif",active.subscriptionStatus);
+        assertEquals("Ultra",active.subscriptionPlan);
+        assertEquals("15.01.2027",active.subscriptionUntil);
+
+        // Expired status overrides generic "Abonelik Yok" label
+        Cloud.Profile expired=new Cloud.Profile();
+        expired.mergeJson(obj("isActive",false,"status","EXPIRED"));
+        assertEquals(Boolean.FALSE,expired.subscriptionActive);
+        assertEquals("Süresi Doldu",expired.subscriptionStatus);
+
+        // Nested subscriptions array prefers active entry over expired entry
+        Cloud.Profile picked=new Cloud.Profile();
+        picked.mergeJson(obj("subscriptions",new JSONArray()
+            .put(obj("planName","Old","isActive",false,"status","EXPIRED"))
+            .put(obj("plan",obj("name","Standard"),"status","ACTIVE","expiresAt","2026-12-31T00:00:00Z"))));
+        assertEquals(Boolean.TRUE,picked.subscriptionActive);
+        assertEquals("Standard",picked.subscriptionPlan);
+        assertEquals("31.12.2026",picked.subscriptionUntil);
+
+        // JWT payload base64url fallback
+        String payload="{\"name\":\"JWT User\",\"email\":\"jwt@example.com\",\"country\":\"DE\"}";
+        String b64=java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Cloud.Profile jwt=Cloud.Profile.fromJwt("Bearer aaa."+b64+".ccc");
+        assertEquals("JWT User",jwt.displayName);
+        assertEquals("jwt@example.com",jwt.email);
+        assertEquals("DE",jwt.country);
+    }
 }

@@ -228,4 +228,282 @@ final class Cloud {
         }
         return new ArrayList<>(results.values());
     }
+
+    static final class Profile {
+        boolean loaded;
+        String displayName="";
+        String email="";
+        String country="";
+        Boolean subscriptionActive;
+        String subscriptionPlan="";
+        String subscriptionStatus="";
+        String subscriptionUntil="";
+
+        private static String cleanText(Object v,int max){
+            if(!(v instanceof String))return "";
+            String s=((String)v).trim();
+            if(s.isEmpty())return "";
+            for(int i=0;i<s.length();i++){
+                if(Character.isISOControl(s.charAt(i)))return "";
+            }
+            return s.length()>max?s.substring(0,max):s;
+        }
+
+        private static String formatDate(Object v){
+            if(v instanceof String){
+                String s=((String)v).trim();
+                if(s.length()>=10 && s.charAt(4)=='-' && s.charAt(7)=='-'){
+                    String y=s.substring(0,4),m=s.substring(5,7),d=s.substring(8,10);
+                    if(isDigits(y) && isDigits(m) && isDigits(d)){
+                        return d+"."+m+"."+y;
+                    }
+                }
+                if(isDigits(s)){
+                    try{return unixToDmy(Long.parseLong(s));}
+                    catch(NumberFormatException ignored){return "";}
+                }
+                return "";
+            }
+            if(v instanceof Number){
+                return unixToDmy(((Number)v).longValue());
+            }
+            return "";
+        }
+
+        private static boolean isDigits(String s){
+            if(s.isEmpty())return false;
+            for(int i=0;i<s.length();i++){
+                char c=s.charAt(i);
+                if(c<'0' || c>'9')return false;
+            }
+            return true;
+        }
+
+        private static String unixToDmy(long raw){
+            if(raw<=0)return "";
+            long secs=raw>100000000000L?raw/1000L:raw;
+            if(secs<946684800L || secs>4102444800L)return "";
+            long z=secs/86400L+719468L;
+            long era=(z>=0?z:z-146096L)/146097L;
+            long doe=z-era*146097L;
+            long yoe=(doe-doe/1460L+doe/36524L-doe/146096L)/365L;
+            long y=yoe+era*400L;
+            long doy=doe-(365L*yoe+yoe/4L-yoe/100L);
+            long mp=(5L*doy+2L)/153L;
+            long d=doy-(153L*mp+2L)/5L+1L;
+            long m=mp<10L?mp+3L:mp-9L;
+            if(m<=2L)y+=1L;
+            return String.format(Locale.ROOT,"%02d.%02d.%04d",d,m,y);
+        }
+
+        private static Object[] parseSubStatus(Object v){
+            if(!(v instanceof String))return null;
+            String s=((String)v).trim().toUpperCase(Locale.ROOT);
+            switch(s){
+                case "ACTIVE": case "PAID": case "VALID": case "ENABLED": case "SUBSCRIBED": case "SUCCEEDED":
+                    return new Object[]{Boolean.TRUE,"Aktif"};
+                case "TRIAL": case "TRIALING":
+                    return new Object[]{Boolean.TRUE,"Deneme"};
+                case "CANCELLED": case "CANCELED":
+                    return new Object[]{Boolean.FALSE,"İptal Edildi"};
+                case "EXPIRED": case "ENDED": case "OVERDUE":
+                    return new Object[]{Boolean.FALSE,"Süresi Doldu"};
+                case "INACTIVE": case "NONE": case "FREE": case "UNPAID": case "PAST_DUE": case "SUSPENDED": case "DISABLED":
+                    return new Object[]{Boolean.FALSE,"Abonelik Yok"};
+                default:
+                    return null;
+            }
+        }
+
+        static Profile fromJwt(String auth){
+            Profile p=new Profile();
+            if(auth==null || auth.isEmpty())return p;
+            String token=auth.trim().replaceFirst("(?i)^bearer\\s+","");
+            String[] parts=token.split("\\.");
+            if(parts.length<3 || parts[1].isEmpty())return p;
+            try{
+                String b64=parts[1];
+                int rem=b64.length()%4;
+                if(rem!=0)b64+="====".substring(rem);
+                byte[] decoded=java.util.Base64.getUrlDecoder().decode(b64);
+                Object parsed=new JSONTokener(new String(decoded,"UTF-8")).nextValue();
+                if(parsed instanceof JSONObject)p.mergeJson(parsed);
+            }catch(Exception ignored){}
+            return p;
+        }
+
+        private void mergeSubscriptionObj(JSONObject obj){
+            if(obj==null)return;
+            if(subscriptionPlan.isEmpty()){
+                for(String k:new String[]{"planName","plan_name","tariffName","tariff_name",
+                        "subscriptionName","subscription_name","packageName","package_name",
+                        "productName","product_name","tier"}){
+                    String s=cleanText(obj.opt(k),64);
+                    if(!s.isEmpty()){subscriptionPlan=s;break;}
+                }
+                if(subscriptionPlan.isEmpty()){
+                    for(String nested:new String[]{"plan","tariff","package","product"}){
+                        Object sub=obj.opt(nested);
+                        if(sub instanceof JSONObject){
+                            JSONObject so=(JSONObject)sub;
+                            for(String k:new String[]{"name","title","displayName","label","slug"}){
+                                String s=cleanText(so.opt(k),64);
+                                if(!s.isEmpty()){subscriptionPlan=s;break;}
+                            }
+                        }else{
+                            String s=cleanText(sub,64);
+                            if(!s.isEmpty())subscriptionPlan=s;
+                        }
+                        if(!subscriptionPlan.isEmpty())break;
+                    }
+                }
+            }
+            if(subscriptionActive==null){
+                for(String k:new String[]{"isActive","is_active","active","hasSubscription","has_subscription",
+                        "hasActiveSubscription","has_active_subscription","isSubscribed","is_subscribed","subscribed"}){
+                    Object flag=obj.opt(k);
+                    if(flag instanceof Boolean){
+                        boolean on=(Boolean)flag;
+                        subscriptionActive=on;
+                        if(subscriptionStatus.isEmpty()){
+                            subscriptionStatus=on?"Aktif":"Abonelik Yok";
+                        }
+                        break;
+                    }
+                }
+            }
+            for(String k:new String[]{"status","state","subscriptionStatus","subscription_status"}){
+                Object[] parsed=parseSubStatus(obj.opt(k));
+                if(parsed!=null){
+                    if(subscriptionActive==null)subscriptionActive=(Boolean)parsed[0];
+                    if(subscriptionStatus.isEmpty() || "Aktif".equals(subscriptionStatus) || "Abonelik Yok".equals(subscriptionStatus)){
+                        subscriptionStatus=(String)parsed[1];
+                    }
+                    break;
+                }
+            }
+            if(subscriptionUntil.isEmpty()){
+                for(String k:new String[]{"expiresAt","expires_at","endDate","end_date",
+                        "validUntil","valid_until","activeUntil","active_until",
+                        "nextBillingDate","next_billing_date","renewalDate","renewal_date",
+                        "periodEnd","period_end","expiredAt","expired_at"}){
+                    String d=formatDate(obj.opt(k));
+                    if(!d.isEmpty()){subscriptionUntil=d;break;}
+                }
+            }
+        }
+
+        private void pickBestSubscription(JSONArray arr){
+            if(arr==null)return;
+            JSONObject activeCand=null,fallbackCand=null;
+            int limit=Math.min(arr.length(),16);
+            for(int i=0;i<limit;i++){
+                JSONObject item=arr.optJSONObject(i);
+                if(item==null)continue;
+                if(fallbackCand==null)fallbackCand=item;
+                Boolean act=null;
+                for(String k:new String[]{"isActive","is_active","active"}){
+                    Object f=item.opt(k);
+                    if(f instanceof Boolean){act=(Boolean)f;break;}
+                }
+                if(act==null){
+                    for(String k:new String[]{"status","state"}){
+                        Object[] parsed=parseSubStatus(item.opt(k));
+                        if(parsed!=null){act=(Boolean)parsed[0];break;}
+                    }
+                }
+                if(Boolean.TRUE.equals(act)){activeCand=item;break;}
+            }
+            JSONObject best=activeCand!=null?activeCand:fallbackCand;
+            if(best!=null)mergeSubscriptionObj(best);
+        }
+
+        void mergeJson(Object root){
+            List<JSONObject> nodes=new ArrayList<>();
+            if(root instanceof JSONObject)nodes.add((JSONObject)root);
+            Object unwrapped=data(root);
+            if(unwrapped instanceof JSONObject && unwrapped!=root)nodes.add((JSONObject)unwrapped);
+            int baseCount=nodes.size();
+            for(int i=0;i<baseCount;i++){
+                JSONObject base=nodes.get(i);
+                for(String k:new String[]{"user","profile","account","user_data","userData"}){
+                    JSONObject child=base.optJSONObject(k);
+                    if(child!=null)nodes.add(child);
+                }
+            }
+            for(JSONObject o:nodes){
+                if(displayName.isEmpty()){
+                    for(String k:new String[]{"displayName","display_name","fullName","full_name",
+                            "name","nickname","username","preferred_username"}){
+                        String s=cleanText(o.opt(k),64);
+                        if(!s.isEmpty()){displayName=s;break;}
+                    }
+                    if(displayName.isEmpty()){
+                        String first=cleanText(o.opt("firstName"),32);
+                        if(first.isEmpty())first=cleanText(o.opt("first_name"),32);
+                        String last=cleanText(o.opt("lastName"),32);
+                        if(last.isEmpty())last=cleanText(o.opt("last_name"),32);
+                        String full=(first+" "+last).trim();
+                        if(!full.isEmpty())displayName=full;
+                    }
+                }
+                if(email.isEmpty()){
+                    for(String k:new String[]{"email","mail","userEmail","user_email"}){
+                        String s=cleanText(o.opt(k),80);
+                        if(s.contains("@")){email=s;break;}
+                    }
+                }
+                if(country.isEmpty()){
+                    for(String k:new String[]{"countryName","country_name","country",
+                            "countryCode","country_code","region","locale"}){
+                        String s=cleanText(o.opt(k),40);
+                        if(!s.isEmpty()){country=s;break;}
+                    }
+                }
+                mergeSubscriptionObj(o);
+                for(String sk:new String[]{"activeSubscription","active_subscription","currentSubscription",
+                        "current_subscription","subscription","membership","billing"}){
+                    JSONObject sub=o.optJSONObject(sk);
+                    if(sub!=null)mergeSubscriptionObj(sub);
+                }
+                for(String ak:new String[]{"subscriptions","items","results"}){
+                    JSONArray arr=o.optJSONArray(ak);
+                    if(arr!=null)pickBestSubscription(arr);
+                }
+            }
+            if(unwrapped instanceof JSONArray)pickBestSubscription((JSONArray)unwrapped);
+            else if(root instanceof JSONArray)pickBestSubscription((JSONArray)root);
+        }
+    }
+
+    Profile fetchProfile(){
+        Profile profile=Profile.fromJwt(field(login,"auth"));
+        if(!signedIn()){profile.loaded=true;return profile;}
+        for(String path:new String[]{"/api/v1/user/profile","/api/v1/users/profile",
+                "/api/v1/user","/api/v1/auth/user","/api/v1/auth/me"}){
+            try{
+                Reply r=call(path,null);
+                if(r.status==401 || r.status==403 || r.status==429)break;
+                if(r.status==200 && r.json!=null){
+                    profile.mergeJson(r.json);
+                    break;
+                }
+            }catch(Exception ignored){}
+        }
+        if(profile.subscriptionActive==null || profile.subscriptionPlan.isEmpty()){
+            for(String path:new String[]{"/api/v1/billing/subscriptions","/api/v1/user/subscription",
+                    "/api/v1/user/subscriptions","/api/v1/subscriptions/current","/api/v1/subscriptions"}){
+                try{
+                    Reply r=call(path,null);
+                    if(r.status==401 || r.status==403 || r.status==429)break;
+                    if(r.status==200 && r.json!=null){
+                        profile.mergeJson(r.json);
+                        if(profile.subscriptionActive!=null)break;
+                    }
+                }catch(Exception ignored){}
+            }
+        }
+        profile.loaded=true;
+        return profile;
+    }
 }
