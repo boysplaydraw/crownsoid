@@ -602,7 +602,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.18";
+const PS4_RELEASE_VER:&str="0.1.19";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String,notes:Vec<String>}
 #[derive(Clone,Debug,PartialEq)]

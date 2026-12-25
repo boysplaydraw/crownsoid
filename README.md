@@ -1,6 +1,6 @@
 # Crownsoid
 
-MIT lisanslı, **açık kaynaklı (open-source)** çok platformlu yerel Boosteroid bulut oyun istemcisi (**Windows x64**, **Android / Android TV**, **Linux** ve **PS4 standalone**). Sürüm notları ve tüm değişiklikler için [Değişiklik Günlüğü (CHANGELOG.md)](CHANGELOG.md) dosyasına bakın. Windows x64 sürümü için `Crownsoid-Setup-0.1.18.exe` kurulum paketini veya `crownsoid.exe` dosyasını açın. Kütüphane ve ayarlar yerel arayüzde çalışır. Windows’ta tarayıcı yalnızca kullanıcı “Tarayıcıda giriş yap” seçeneğini seçtiğinde açılır. Oyun yayını uygulamanın içinde kalır.
+MIT lisanslı, **açık kaynaklı (open-source)** çok platformlu yerel Boosteroid bulut oyun istemcisi (**Windows x64**, **macOS**, **Android / Android TV**, **Linux** ve **PS4 standalone**). Sürüm notları ve tüm değişiklikler için [Değişiklik Günlüğü (CHANGELOG.md)](CHANGELOG.md) dosyasına bakın. Windows x64 sürümü için `Crownsoid-Setup-0.1.19.exe` kurulum paketini veya `crownsoid.exe` dosyasını açın. Kütüphane ve ayarlar yerel arayüzde çalışır. Windows’ta tarayıcı yalnızca kullanıcı “Tarayıcıda giriş yap” seçeneğini seçtiğinde açılır. Oyun yayını uygulamanın içinde kalır.
 
 ## Kullanım
 

@@ -2319,7 +2319,10 @@ public final class MainActivity extends Activity {
             }
             notes=sb.toString();
         }else{
-            notes="v0.1.18\n"
+            notes="v0.1.19\n"
+                +"• Hesap profili ve abonelik durumu (Windows, macOS, Linux, Android, PS4)\n"
+                +"• Linux ve macOS yerel WebRTC oyun yayını ve kapak görseli düzeltmesi\n\n"
+                +"v0.1.18\n"
                 +"• Gerçek Boosteroid mağaza algılama (desteklenmeyen mağazalar listelenmez)\n"
                 +"• Tek ve çoklu seçim mağaza filtresi (Temizle / Uygula)\n\n"
                 +"v0.1.17\n"

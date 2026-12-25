@@ -240,13 +240,13 @@ impl Default for State {
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
             changelog: vec![ChangelogEntry {
-                tag: String::from("v0.1.18"),
+                tag: String::from("v0.1.19"),
                 lines: vec![
-                    String::from("• Gerçek Boosteroid mağaza algılama (desteklenmeyen mağazalar listelenmez)"),
-                    String::from("• Tek ve çoklu seçim mağaza filtresi (Çarpı: Seç/Kaldır, Üçgen: Temizle)"),
-                    String::from("• Canlı GitHub değişiklik günlüğü (yeni sürümde ve Hakkında ekranında)"),
-                    String::from("• Oturum sonlandırma ve oyun değiştirme (GTA 4 -> başka oyun) düzeltmesi"),
-                    String::from("• Sol analog kayması koruması: menüde D-pad ve Çok Geniş (34) ölü bölge"),
+                    String::from("• Hesap profili ve abonelik durumu kartı (Kare: Profili yenile)"),
+                    String::from("• Linux ve macOS yerel WebRTC oyun yayını ve kapak görseli düzeltmesi"),
+                    String::from("• Tüm platformlar v0.1.19 sürümünde hizalandı (PS4 PKG v01.21)"),
+                    String::from("• Gerçek Boosteroid mağaza algılama ve tek/çoklu seçim mağaza filtresi"),
+                    String::from("• Canlı GitHub değişiklik günlüğü ve oturum sonlandırma düzeltmesi"),
                 ],
             }],
             update_checked: false,
@@ -801,7 +801,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.20)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.21)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -1958,7 +1958,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.20)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.21)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -1991,7 +1991,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.20"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.21"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2438,7 +2438,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.20");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.21");
     }
 
     fn draw(&self) {

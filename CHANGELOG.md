@@ -6,7 +6,8 @@ Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. P
 - Linux yerel WebRTC oyun yayını (`x64` ve `arm64`): `dlopen`/`dlsym` ile çalışma zamanında yüklenen OpenSSL (`libssl.so.3` / `libssl.so.1.1`), `libdatachannel.so` ve FFmpeg 4.4–8 (`libavcodec`, `libavutil`, `libswscale`) desteği eklendi; `glibc <= 2.35` uyumluluğu ve sıfır ek `DT_NEEDED` bağımlılığı korundu.
 - Linux kapak görselleri (Raylib bellek içi çözücü), `secret-tool` üzerinden `boosteroid-resume` oturum devam ettirme ve `xdg-open` ile tarayıcıyla giriş (Flatpak `curl` uyumlu).
 - macOS yerel WebRTC oyun yayını: `Security.framework` TLS WebSocket istemcisi, `libdatachannel.dylib`, FFmpeg 7/8 ve Keychain oturum devam ettirme (`BoosteroidResume`).
-- Hesap ekranında profil bilgileri ve abonelik durumu kartı; Linux/macOS için `impl Drop for Socket`, `decode_cover` ve yinelenen oyun satırı çizimi düzeltmeleri.
+- Hesap ekranında profil bilgileri ve abonelik durumu kartı (**Windows**, **macOS**, **Linux**, **Android** ve **PS4**); Linux/macOS kapak görseli çözücü düzeltmesi (ImageIO/CoreGraphics + FFmpeg/WebP) ve `impl Drop for Socket`, `decode_cover`, yinelenen oyun satırı çizimi düzeltmeleri.
+- Tüm platform sürümleri `v0.1.19` olarak hizalandı: Windows (`Crownsoid-Setup-0.1.19.exe`), macOS (`arm64` / `x64`), Linux (`x64` / `arm64`), Android (`0.1.19-android.16`) ve PS4 PKG (`v01.21`).
 
 ## v0.1.18 (2026-12-22)
 - Gerçek mağaza algılama (Windows/Linux, Android, PS4): Boosteroid API yanıtlarındaki `store`, `stores`, `launcher`, `platform`, `distribution`, `provider`, `drm`, `client`, `vendor`, `marketplace` alanları ile ikon/etiket ve başlık/slug geri dönüşü taranarak gerçek mağazalar (`Steam`, `Epic Games`, `Rockstar Games Launcher`, `Ubisoft Connect`, `EA App`, `Xbox`, `Battle.net`, `Wargaming`, `Riot Games`, `GOG`, `Standalone`) otomatik algılanır. Desteklenmeyen veya kütüphanede oyunu olmayan mağazalar listeye eklenmez.
