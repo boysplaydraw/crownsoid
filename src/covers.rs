@@ -79,7 +79,9 @@ fn parts(url: &str) -> Option<(&str, &str)> {
     Some((host, path))
 }
 struct Pixels(Vec<u8>, u32, u32);
+#[cfg(windows)]
 type Ptr = *mut c_void;
+#[cfg(windows)]
 #[link(name = "ole32")]
 extern "system" {
     fn CoInitializeEx(p: Ptr, flags: u32) -> i32;
@@ -92,13 +94,17 @@ extern "system" {
         out: *mut Ptr,
     ) -> i32;
 }
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryExW(path: *const u16, file: Ptr, flags: u32) -> Ptr;
     fn GetProcAddress(module: Ptr, name: *const std::ffi::c_char) -> Ptr;
 }
+#[cfg(windows)]
 type Stream = unsafe extern "system" fn(*const u8, u32) -> Ptr;
+#[cfg(windows)]
 type Convert = unsafe extern "system" fn(*const [u8; 16], Ptr, *mut Ptr) -> i32;
+#[cfg(windows)]
 fn codecs() -> Option<(Stream, Convert)> {
     static API: std::sync::OnceLock<Option<(Stream, Convert)>> = std::sync::OnceLock::new();
     *API.get_or_init(|| unsafe {
@@ -121,7 +127,9 @@ fn codecs() -> Option<(Stream, Convert)> {
         ))
     })
 }
+#[cfg(windows)]
 struct Com(Ptr);
+#[cfg(windows)]
 impl Com {
     fn make(f: impl FnOnce(*mut Ptr) -> i32) -> Option<Self> {
         let mut p = null_mut();
@@ -132,12 +140,14 @@ impl Com {
         }
     }
 }
+#[cfg(windows)]
 macro_rules! call {
  ($obj:ident,$index:expr,$ty:ty,$($arg:expr),*)=>{{
     let f:$ty=std::mem::transmute(*(*($obj.0 as *const *const Ptr)).add($index));
     f($obj.0,$($arg),*)
  }}
 }
+#[cfg(windows)]
 impl Drop for Com {
     fn drop(&mut self) {
         unsafe {
@@ -147,6 +157,7 @@ impl Drop for Com {
     }
 }
 // WIC interface slots follow wincodec.h. GUIDs are in memory byte order on x64.
+#[cfg(windows)]
 fn decode(bytes: &[u8]) -> Option<Pixels> {
     const FACTORY: [u8; 16] = 0x0a4cda39559f3ba1_46159370cacaf262u128.to_le_bytes();
     const IID: [u8; 16] = 0x70ff35a9d754779c_4314c395ec5ec8a9u128.to_le_bytes();
@@ -236,6 +247,50 @@ fn decode(bytes: &[u8]) -> Option<Pixels> {
         Some(Pixels(data, w, h))
     }
 }
+#[cfg(target_os = "macos")]
+fn decode(bytes: &[u8]) -> Option<Pixels> {
+    extern "C" {
+        fn LoadImageFromMemory(
+            file_type: *const std::ffi::c_char,
+            data: *const u8,
+            size: i32,
+        ) -> Image;
+        fn ImageFormat(image: *mut Image, new_format: i32);
+        fn ImageResize(image: *mut Image, new_w: i32, new_h: i32);
+        fn UnloadImage(image: Image);
+    }
+    if bytes.len() < 8 || bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let ext = if bytes.starts_with(b"\x89PNG") {
+        c".png"
+    } else if bytes.starts_with(b"\xff\xd8") {
+        c".jpg"
+    } else {
+        return None;
+    };
+    unsafe {
+        let mut img = LoadImageFromMemory(ext.as_ptr(), bytes.as_ptr(), bytes.len() as i32);
+        if img.0.is_null() || img.1 <= 0 || img.2 <= 0 || img.1 > 8192 || img.2 > 8192 {
+            if !img.0.is_null() {
+                UnloadImage(img);
+            }
+            return None;
+        }
+        ImageFormat(&mut img, 7 /* PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 */);
+        let (mut w, mut h) = (img.1 as u32, img.2 as u32);
+        let longest = w.max(h);
+        if longest > 480 {
+            w = (w * 480 / longest).max(1);
+            h = (h * 480 / longest).max(1);
+            ImageResize(&mut img, w as i32, h as i32);
+        }
+        let n = (w as usize) * (h as usize) * 4;
+        let data = std::slice::from_raw_parts(img.0.cast::<u8>(), n).to_vec();
+        UnloadImage(img);
+        Some(Pixels(data, w, h))
+    }
+}
 struct Entry {
     used: Instant,
     texture: Option<(Texture, f32, f32)>,
@@ -257,6 +312,7 @@ impl Cache {
             let _ = std::thread::Builder::new()
                 .name("cover".into())
                 .spawn(move || {
+                    #[cfg(windows)]
                     if unsafe { CoInitializeEx(null_mut(), 0) } < 0 {
                         return;
                     }
@@ -270,6 +326,7 @@ impl Cache {
                             break;
                         }
                     }
+                    #[cfg(windows)]
                     unsafe { CoUninitialize() }
                 });
         }

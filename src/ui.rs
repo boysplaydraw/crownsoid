@@ -21,7 +21,7 @@ const NEXT: usize = 12;
 const REFRESH: usize = 13;
 const PAD: usize = 14;
 const BACK: usize = 15;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const EXTERNAL: usize = 16;
 
 fn line(x: f32, y: f32, x2: f32, y2: f32, w: f32, c: u32) {
@@ -121,7 +121,7 @@ fn icon(kind: usize, x: f32, y: f32, c: u32) {
             path(&[(3.8, 8.), (3.8, 18.), (16.2, 18.), (16.2, 8.), (3., 8.)]);
             dot(10., 13., 1.3)
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         EXTERNAL => {
             path(&[(9., 4.), (2., 4.), (2., 18.), (16., 18.), (16., 11.)]);
             path(&[(11., 2.), (18., 2.), (18., 9.)]);
@@ -292,7 +292,7 @@ fn hero(a: &App, t: &Theme) {
     let connected = auth && a.account.connected();
     let scanning = auth && a.account.qr.is_some();
     let (top, first, second, body) = match a.page {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         ACCOUNT if scanning && a.account.browser_status() == Some(true) => (
             "BOOSTEROID",
             "Girişi onayla",
@@ -370,6 +370,8 @@ fn hero(a: &App, t: &Theme) {
             17.,
             DIM,
         );
+    } else if connected {
+        draw_profile_card(a, t);
     } else {
         art::draw(t.art)
     }
@@ -384,7 +386,7 @@ fn hero(a: &App, t: &Theme) {
     label(t.regular, body, 311., 322., 20., SUB);
     let hint_y = if connected {
         529.
-    } else if cfg!(windows) {
+    } else if cfg!(any(windows, target_os = "macos")) {
         523.
     } else if scanning {
         470.
@@ -402,7 +404,7 @@ fn hero(a: &App, t: &Theme) {
             MINT,
         );
         let note = ("QR kodunu kimseyle paylaşma.", DIM);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let note = match a.account.browser_status() {
             Some(false) => ("Tarayıcı açılamadı. QR kodunu kullanabilirsin.", 0xffbd88),
             Some(true) => ("Şifreni yalnızca cloud.boosteroid.com üzerinde gir.", DIM),
@@ -426,6 +428,149 @@ fn hero(a: &App, t: &Theme) {
             }
         }
     }
+}
+fn draw_profile_card(a: &App, t: &Theme) {
+    let p = &a.account.profile;
+    let card = Rect(560., 158., 518., 356.);
+    bordered(card, 16., CARD, BORDER, 1.2);
+
+    // Avatar badge with initials
+    let display = if !p.display_name.is_empty() {
+        p.display_name.as_str()
+    } else if !p.email.is_empty() {
+        p.email.split('@').next().unwrap_or("Boosteroid")
+    } else {
+        "Boosteroid Hesabı"
+    };
+    let initials: String = display
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect();
+    let av = if initials.is_empty() { "BH" } else { &initials };
+    let cx = card.0 + 54.;
+    let cy = card.1 + 56.;
+    unsafe {
+        DrawCircle(cx as i32, cy as i32, 30., rgb(ACCENT_BG));
+        DrawRing(V(cx, cy), 28., 30., 0., 360., 32, rgb(0x1f5950));
+    }
+    label(
+        t.bold,
+        av,
+        cx - width(t.bold, av, 22.) / 2.,
+        cy - 11.,
+        22.,
+        MINT,
+    );
+
+    label(
+        t.bold,
+        &fit(t.bold, display, 22., 390.),
+        card.0 + 98.,
+        card.1 + 31.,
+        22.,
+        WHITE,
+    );
+    let sub_line = if !p.email.is_empty() {
+        p.email.as_str()
+    } else if a.account.profile_loading {
+        "Profil bilgileri alınıyor..."
+    } else {
+        "Boosteroid oturumu aktif"
+    };
+    label(
+        t.regular,
+        &fit(t.regular, sub_line, 15.5, 390.),
+        card.0 + 98.,
+        card.1 + 61.,
+        15.5,
+        DIM,
+    );
+    if !p.country.is_empty() {
+        let c_txt = fit(t.bold, &p.country, 12.5, 180.);
+        let cw = width(t.bold, &c_txt, 12.5) + 18.;
+        bordered(Rect(card.0 + 98., card.1 + 88., cw, 22.), 6., 0x182435, BORDER, 1.);
+        label(t.bold, &c_txt, card.0 + 107., card.1 + 92., 12.5, SUB);
+    }
+
+    line(card.0 + 26., card.1 + 132., card.0 + card.2 - 26., card.1 + 132., 1., EDGE);
+
+    label(t.bold, "ABONELİK DURUMU", card.0 + 28., card.1 + 154., 13., MINT);
+
+    let (badge_text, badge_fg, badge_bg, badge_border) = if a.account.profile_loading {
+        ("Kontrol ediliyor...", DIM, 0x182435, BORDER)
+    } else {
+        match p.subscription_active {
+            Some(true) => {
+                let s = if p.subscription_status.is_empty() {
+                    "Aktif"
+                } else {
+                    p.subscription_status.as_str()
+                };
+                (s, MINT, ACCENT_BG, 0x1f5950)
+            }
+            Some(false) => {
+                let s = if p.subscription_status.is_empty() {
+                    "Abonelik Yok"
+                } else {
+                    p.subscription_status.as_str()
+                };
+                (s, DANGER_FG, DANGER_BG, 0x5c2429)
+            }
+            None => ("Bilgi alınamadı", 0xffce6c, 0x2a2417, 0x544524),
+        }
+    };
+    let bw = width(t.bold, badge_text, 15.5) + 34.;
+    let by = card.1 + 184.;
+    bordered(Rect(card.0 + 28., by, bw, 34.), 8., badge_bg, badge_border, 1.2);
+    unsafe { DrawCircle((card.0 + 44.) as i32, (by + 17.) as i32, 4., rgb(badge_fg)) }
+    label(t.bold, badge_text, card.0 + 55., by + 8., 15.5, badge_fg);
+
+    let plan_val = if !p.subscription_plan.is_empty() {
+        p.subscription_plan.as_str()
+    } else if p.subscription_active == Some(true) {
+        "Boosteroid"
+    } else if p.subscription_active == Some(false) {
+        "Ücretsiz / Pasif"
+    } else if a.account.profile_loading {
+        "Yükleniyor..."
+    } else {
+        "—"
+    };
+    label(t.regular, "Plan", card.0 + 28., card.1 + 240., 14.5, MUTED);
+    label(
+        t.bold,
+        &fit(t.bold, plan_val, 16.5, 340.),
+        card.0 + 168.,
+        card.1 + 239.,
+        16.5,
+        WHITE,
+    );
+
+    let until_val = if !p.subscription_until.is_empty() {
+        p.subscription_until.as_str()
+    } else {
+        "—"
+    };
+    label(t.regular, "Bitiş / Yenileme", card.0 + 28., card.1 + 276., 14.5, MUTED);
+    label(
+        t.bold,
+        &fit(t.bold, until_val, 16.5, 300.),
+        card.0 + 168.,
+        card.1 + 275.,
+        16.5,
+        if p.subscription_until.is_empty() { DIM } else { SUB },
+    );
+
+    label(
+        t.regular,
+        "Veriler cloud.boosteroid.com hesabından alınır.",
+        card.0 + 28.,
+        card.1 + 318.,
+        13.,
+        MUTED,
+    );
 }
 fn draw_switch(t: &Theme, r: Rect, label_text: &str, enabled: bool) {
     let Rect(x, y, w, h) = r;
@@ -579,7 +724,7 @@ fn action_button(a: &App, t: &Theme, index: usize, button: &Button) {
     }
     let sym = match act {
         Action::Login if *on => Some(QR),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Action::BrowserLogin => Some(EXTERNAL),
         Action::SignIn => Some(QR),
         Action::Page(MY) => Some(MY),
@@ -1021,7 +1166,7 @@ fn details(a: &App, t: &Theme) {
     let game = &d.game;
     let f = t.regular;
     bordered(Rect(292., 50., 786., 150.), 14., CARD, BORDER, 1.);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let inset = {
         let cover_rect = Rect(926., 69., 136., 112.);
         bordered(cover_rect, 10., SIDE, BORDER, 1.);
@@ -1047,7 +1192,7 @@ fn details(a: &App, t: &Theme) {
             154.
         }
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let inset = 0.;
     label(
         t.bold,
@@ -1152,7 +1297,7 @@ fn details(a: &App, t: &Theme) {
         )
     }
     if game.id.is_some() {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(probe) = &a.probe {
             for (i, line) in probe.message.lines().take(2).enumerate() {
                 label(
@@ -1165,16 +1310,16 @@ fn details(a: &App, t: &Theme) {
                 );
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         label(
             f,
-            "Yayın bu sürümde Windows x64 gerektiriyor.",
+            "Yayın bu sürümde Windows x64 veya macOS gerektiriyor.",
             292.,
             503.,
             16.,
             DIM,
         );
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if a.probe.is_none() {
             label(
                 f,

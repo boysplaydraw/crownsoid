@@ -25,11 +25,11 @@ pub(super) fn load() -> Result<Option<Session>> {
     Session::parse(text, None).map(Some).map_err(|_| READ_ERR)
 }
 pub(super) fn clear() -> Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     platform::clear_resume().map_err(|_| DELETE_ERR)?;
     platform::remove().map_err(|_| DELETE_ERR)
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use platform::{clear_resume, remember, resume};
 
 #[cfg(windows)]
@@ -225,6 +225,7 @@ mod platform {
     type Item = *mut c_void;
     const SERVICE: &[u8] = b"Crownsoid";
     const ACCOUNT: &[u8] = b"Boosteroid";
+    const RESUME_ACCOUNT: &[u8] = b"BoosteroidResume";
     #[link(name = "Security", kind = "framework")]
     extern "C" {
         fn SecKeychainFindGenericPassword(
@@ -266,7 +267,7 @@ mod platform {
             unsafe { CFRelease(self.0) }
         }
     }
-    fn find() -> Result<Option<(Entry, Vec<u8>)>, ()> {
+    fn find(account: &[u8]) -> Result<Option<(Entry, Vec<u8>)>, ()> {
         let mut len = 0;
         let mut bytes = ptr::null_mut();
         let mut item = ptr::null_mut();
@@ -275,8 +276,8 @@ mod platform {
                 ptr::null_mut(),
                 SERVICE.len() as u32,
                 SERVICE.as_ptr(),
-                ACCOUNT.len() as u32,
-                ACCOUNT.as_ptr(),
+                account.len() as u32,
+                account.as_ptr(),
                 &mut len,
                 &mut bytes,
                 &mut item,
@@ -294,12 +295,9 @@ mod platform {
             Ok(Some((Entry(item), data)))
         }
     }
-    pub fn get() -> Result<Option<Vec<u8>>, ()> {
-        Ok(find()?.map(|(_, data)| data))
-    }
-    pub fn put(data: &[u8]) -> Result<(), ()> {
+    fn put_item(account: &[u8], data: &[u8]) -> Result<(), ()> {
         let status = unsafe {
-            match find()? {
+            match find(account)? {
                 Some((item, _)) => SecKeychainItemModifyAttributesAndData(
                     item.0,
                     ptr::null_mut(),
@@ -310,8 +308,8 @@ mod platform {
                     ptr::null_mut(),
                     SERVICE.len() as u32,
                     SERVICE.as_ptr(),
-                    ACCOUNT.len() as u32,
-                    ACCOUNT.as_ptr(),
+                    account.len() as u32,
+                    account.as_ptr(),
                     data.len() as u32,
                     data.as_ptr(),
                     ptr::null_mut(),
@@ -324,13 +322,33 @@ mod platform {
             Err(())
         }
     }
-    pub fn remove() -> Result<(), ()> {
-        if let Some((item, _)) = find()? {
+    fn remove_item(account: &[u8]) -> Result<(), ()> {
+        if let Some((item, _)) = find(account)? {
             if unsafe { SecKeychainItemDelete(item.0) } != 0 {
                 return Err(());
             }
         }
         Ok(())
+    }
+    pub fn get() -> Result<Option<Vec<u8>>, ()> {
+        Ok(find(ACCOUNT)?.map(|(_, data)| data))
+    }
+    pub fn put(data: &[u8]) -> Result<(), ()> {
+        put_item(ACCOUNT, data)
+    }
+    pub fn remove() -> Result<(), ()> {
+        remove_item(ACCOUNT)
+    }
+    pub fn remember(game: u64, id: &str) -> Result<(), ()> {
+        put_item(RESUME_ACCOUNT, format!("{game}\n{id}").as_bytes())
+    }
+    pub fn resume() -> Option<(u64, String)> {
+        let data = find(RESUME_ACCOUNT).ok()??.1;
+        let (game, id) = std::str::from_utf8(&data).ok()?.split_once('\n')?;
+        Some((game.parse().ok()?, id.to_owned()))
+    }
+    pub fn clear_resume() -> Result<(), ()> {
+        remove_item(RESUME_ACCOUNT)
     }
 }
 

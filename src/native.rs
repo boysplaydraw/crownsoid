@@ -1,19 +1,40 @@
 #[path = "transport.rs"]
 pub(crate) mod transport;
-// Windows native media checks. No credentials or SDP cross the UI boundary.
+// Windows & macOS native media checks. No credentials or SDP cross the UI boundary.
 #[path = "avcodec.rs"]
 pub(crate) mod avcodec;
 #[path = "rtp.rs"]
 mod rtp;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
 use std::{
     ffi::{c_char, c_void, CString},
-    os::windows::ffi::OsStrExt,
     path::PathBuf,
     sync::{
         mpsc::{self, Receiver},
         OnceLock,
     },
 };
+
+pub(crate) fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            #[cfg(target_os = "macos")]
+            dirs.push(dir.join("../Frameworks"));
+            dirs.push(dir.to_owned());
+        }
+    }
+    #[cfg(windows)]
+    dirs.push(PathBuf::from(r"C:\Program Files\obs-studio\bin\64bit"));
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(PathBuf::from("/opt/homebrew/lib"));
+        dirs.push(PathBuf::from("/usr/local/lib"));
+        dirs.push(PathBuf::from("/Applications/OBS.app/Contents/Frameworks"));
+    }
+    dirs
+}
 
 type Result<T> = std::result::Result<T, &'static str>;
 const RTC_ERR: &str = "WebRTC teklifi oluşturulamadı.";
@@ -64,10 +85,37 @@ impl Probe {
     }
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+#[cfg(windows)]
+pub(super) fn load_lib(path: &std::path::Path) -> *mut c_void {
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x900) }
+}
+#[cfg(windows)]
+pub(super) fn lib_sym(module: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
+    unsafe { GetProcAddress(module, name.as_ptr()) }
+}
+#[cfg(target_os = "macos")]
+pub(super) fn load_lib(path: &std::path::Path) -> *mut c_void {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { dlopen(cpath.as_ptr(), 0x2 | 0x4 /* RTLD_NOW | RTLD_LOCAL */) }
+}
+#[cfg(target_os = "macos")]
+pub(super) fn lib_sym(module: *mut c_void, name: &std::ffi::CStr) -> *mut c_void {
+    unsafe { dlsym(module, name.as_ptr()) }
 }
 
 type Add = unsafe extern "C" fn(i32, *const c_char) -> i32;
@@ -104,59 +152,64 @@ impl Api {
     fn load() -> Result<&'static Self> {
         static API: OnceLock<Result<Api>> = OnceLock::new();
         API.get_or_init(|| {
-            let mut paths = vec![];
-            if let Ok(exe) = std::env::current_exe() {
-                paths.push(exe.with_file_name("datachannel.dll"))
-            }
-            paths.push(PathBuf::from(
-                r"C:\Program Files\obs-studio\bin\64bit\datachannel.dll",
-            ));
-            for path in paths {
-                let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-                // Use absolute paths, the library directory and System32 only.
-                let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x900) };
-                if module.is_null() {
-                    continue;
+            #[cfg(windows)]
+            let names: &[&str] = &["datachannel.dll"];
+            #[cfg(target_os = "macos")]
+            let names: &[&str] = &[
+                "libdatachannel.dylib",
+                "libdatachannel.0.22.dylib",
+                "libdatachannel.0.21.dylib",
+            ];
+            for dir in search_dirs() {
+                for lib_name in names {
+                    let path = dir.join(lib_name);
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let module = load_lib(&path);
+                    if module.is_null() {
+                        continue;
+                    }
+                    macro_rules! export {
+                        ($name:expr,$ty:ty) => {{
+                            let symbol = lib_sym(module, $name);
+                            if symbol.is_null() {
+                                return Err("libdatachannel sürümü uyumsuz.");
+                            }
+                            unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
+                        }};
+                    }
+                    return Ok(Api {
+                        set_local: export!(c"rtcSetLocalDescription", Add),
+                        local: export!(c"rtcGetLocalDescription", GetSdp),
+                        remote: export!(c"rtcSetRemoteDescription", TwoStrings),
+                        candidate: export!(c"rtcAddRemoteCandidate", TwoStrings),
+                        is_open: export!(c"rtcIsOpen", unsafe extern "C" fn(i32) -> bool),
+                        read: export!(
+                            c"rtcReceiveMessage",
+                            unsafe extern "C" fn(i32, *mut c_char, *mut i32) -> i32
+                        ),
+                        send: export!(
+                            c"rtcSendMessage",
+                            unsafe extern "C" fn(i32, *const c_char, i32) -> i32
+                        ),
+                        request_key: export!(c"rtcRequestKeyframe", Remove),
+                        rtcp: export!(c"rtcChainRtcpReceivingSession", Remove),
+                        create: export!(
+                            c"rtcCreatePeerConnection",
+                            unsafe extern "C" fn(*const Config) -> i32
+                        ),
+                        add_track: export!(c"rtcAddTrack", Add),
+                        add_channel: export!(c"rtcCreateDataChannel", Add),
+                        offer: export!(
+                            c"rtcCreateOffer",
+                            unsafe extern "C" fn(i32, *mut c_char, i32) -> i32
+                        ),
+                        remove_pc: export!(c"rtcDeletePeerConnection", Remove),
+                        remove_track: export!(c"rtcDeleteTrack", Remove),
+                        remove_channel: export!(c"rtcDeleteDataChannel", Remove),
+                    });
                 }
-                macro_rules! export {
-                    ($name:expr,$ty:ty) => {{
-                        let symbol = unsafe { GetProcAddress(module, $name.as_ptr()) };
-                        if symbol.is_null() {
-                            return Err("libdatachannel sürümü uyumsuz.");
-                        }
-                        unsafe { std::mem::transmute::<*mut c_void, $ty>(symbol) }
-                    }};
-                }
-                return Ok(Api {
-                    set_local: export!(c"rtcSetLocalDescription", Add),
-                    local: export!(c"rtcGetLocalDescription", GetSdp),
-                    remote: export!(c"rtcSetRemoteDescription", TwoStrings),
-                    candidate: export!(c"rtcAddRemoteCandidate", TwoStrings),
-                    is_open: export!(c"rtcIsOpen", unsafe extern "C" fn(i32) -> bool),
-                    read: export!(
-                        c"rtcReceiveMessage",
-                        unsafe extern "C" fn(i32, *mut c_char, *mut i32) -> i32
-                    ),
-                    send: export!(
-                        c"rtcSendMessage",
-                        unsafe extern "C" fn(i32, *const c_char, i32) -> i32
-                    ),
-                    request_key: export!(c"rtcRequestKeyframe", Remove),
-                    rtcp: export!(c"rtcChainRtcpReceivingSession", Remove),
-                    create: export!(
-                        c"rtcCreatePeerConnection",
-                        unsafe extern "C" fn(*const Config) -> i32
-                    ),
-                    add_track: export!(c"rtcAddTrack", Add),
-                    add_channel: export!(c"rtcCreateDataChannel", Add),
-                    offer: export!(
-                        c"rtcCreateOffer",
-                        unsafe extern "C" fn(i32, *mut c_char, i32) -> i32
-                    ),
-                    remove_pc: export!(c"rtcDeletePeerConnection", Remove),
-                    remove_track: export!(c"rtcDeleteTrack", Remove),
-                    remove_channel: export!(c"rtcDeleteDataChannel", Remove),
-                });
             }
             Err(DLL_ERR)
         })

@@ -11,7 +11,7 @@ pub struct Camera(pub V, pub V, pub f32, pub f32);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Texture([u32; 5]);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Texture {
     pub fn valid(self)->bool { self.0[0]!=0 }
 }

@@ -1,6 +1,6 @@
 #[path = "game.rs"]
 mod game;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "launch.rs"]
 pub(crate) mod launch;
 use game::Details;
@@ -27,10 +27,25 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(60);
 const REOPEN_INTERVAL: Duration = Duration::from_secs(15);
 const INVALID: &str = "Sunucu yanıtı doğrulanamadı.";
 const NET: &str = "Bağlantı kurulamadı. Ağı ve TLS desteğini kontrol et.";
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub loaded: bool,
+    pub display_name: String,
+    pub email: String,
+    pub country: String,
+    pub subscription_active: Option<bool>,
+    pub subscription_plan: String,
+    pub subscription_status: String,
+    pub subscription_until: String,
+}
+
 #[derive(Default)]
 pub struct Account {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) last_game: Option<u64>,
+    pub profile: Profile,
+    pub profile_loading: bool,
+    profile_rx: Option<Receiver<Profile>>,
     pub details: Option<Details>,
     persistent: bool,
     pub storage_error: Option<&'static str>,
@@ -41,7 +56,7 @@ pub struct Account {
     cooldown: Option<Instant>,
     cancel: Option<std::sync::mpsc::Sender<()>>,
     pub qr: Option<QrCode>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     approval: Option<Approval>,
     pub library: Option<Vec<Game>>,
     pub error: Option<&'static str>,
@@ -52,7 +67,7 @@ pub struct Account {
     last_sync: Option<Instant>,
     next_sync: Option<Instant>,
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct Approval {
     url: String,
     opened: Option<bool>,
@@ -76,6 +91,22 @@ fn open_approval(url: &str) -> bool {
     let verb: Vec<u16> = "open\0".encode_utf16().collect();
     let target: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
     unsafe { ShellExecuteW(0, verb.as_ptr(), target.as_ptr(), null(), null(), 1) > 32 }
+}
+
+#[cfg(target_os = "macos")]
+fn open_approval(url: &str) -> bool {
+    if !url.starts_with("https://cloud.boosteroid.com/")
+        || url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    Command::new("/usr/bin/open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 enum Reply {
@@ -319,11 +350,11 @@ pub(crate) fn fetch_gateways_raw(session: Option<&Session>) -> Result<String> {
         _ => Err("Ağ geçidi API hatası."),
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn gateway_count(session: Option<&Session>) -> Result<usize> {
     gateways(|path| request(path, None, session))
 }
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn gateways(send: impl FnOnce(&str) -> Result<(u16, String)>) -> Result<usize> {
     let (status, raw) = send("/api/v1/streaming/gateways")?;
     match status {
@@ -562,23 +593,465 @@ fn login(code: String, cancel: Receiver<()>, start: Instant) -> Result<Reply> {
     }
     Err("QR süresi doldu. Tekrar dene.")
 }
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ if b.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn unix_to_ymd(epoch: i64) -> Option<String> {
+    if epoch <= 0 {
+        return None;
+    }
+    let secs = if epoch > 10_000_000_000 {
+        epoch / 1000
+    } else {
+        epoch
+    };
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    if !(2000..=2150).contains(&year) {
+        return None;
+    }
+    Some(format!("{year:04}-{m:02}-{d:02}"))
+}
+
+fn format_date_value(v: &JsonValue) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        let t = s.trim();
+        if t.len() >= 10
+            && t.as_bytes()[4] == b'-'
+            && t.as_bytes()[7] == b'-'
+            && t.bytes()
+                .take(10)
+                .enumerate()
+                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+        {
+            return Some(t[..10].to_owned());
+        }
+        if let Ok(n) = t.parse::<i64>() {
+            return unix_to_ymd(n);
+        }
+    }
+    v.as_i64().and_then(unix_to_ymd)
+}
+
+fn clean_profile_text(v: &JsonValue, max: usize) -> Option<String> {
+    let s = v.as_str()?.trim();
+    if s.is_empty() || s.chars().any(char::is_control) {
+        return None;
+    }
+    Some(s.chars().take(max).collect())
+}
+
+fn parse_sub_status(v: &JsonValue) -> Option<(bool, &'static str)> {
+    let s = v.as_str()?.trim().to_ascii_uppercase();
+    match s.as_str() {
+        "ACTIVE" | "PAID" | "VALID" | "ENABLED" | "SUBSCRIBED" | "SUCCEEDED" => {
+            Some((true, "Aktif"))
+        }
+        "TRIAL" | "TRIALING" => Some((true, "Deneme")),
+        "CANCELLED" | "CANCELED" => Some((false, "İptal Edildi")),
+        "EXPIRED" | "ENDED" | "OVERDUE" => Some((false, "Süresi Doldu")),
+        "INACTIVE" | "NONE" | "FREE" | "UNPAID" | "PAST_DUE" | "SUSPENDED" | "DISABLED" => {
+            Some((false, "Abonelik Yok"))
+        }
+        _ => None,
+    }
+}
+
+impl Profile {
+    fn from_jwt(authorization: &str) -> Self {
+        let mut p = Self::default();
+        let token = authorization
+            .strip_prefix("Bearer ")
+            .or_else(|| authorization.strip_prefix("bearer "))
+            .unwrap_or(authorization)
+            .trim();
+        let mut parts = token.split('.');
+        let (_, Some(payload_b64), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+            return p;
+        };
+        let Some(bytes) = base64url_decode(payload_b64) else {
+            return p;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return p;
+        };
+        if let Ok(json) = json::parse(text) {
+            p.merge_json(&json);
+        }
+        p
+    }
+
+    fn merge_subscription_obj(&mut self, obj: &JsonValue) {
+        if !obj.is_object() {
+            return;
+        }
+        if self.subscription_plan.is_empty() {
+            for k in [
+                "planName",
+                "plan_name",
+                "tariffName",
+                "tariff_name",
+                "subscriptionName",
+                "subscription_name",
+                "packageName",
+                "package_name",
+                "productName",
+                "product_name",
+                "tier",
+            ] {
+                if let Some(s) = clean_profile_text(&obj[k], 64) {
+                    self.subscription_plan = s;
+                    break;
+                }
+            }
+            if self.subscription_plan.is_empty() {
+                for nested in ["plan", "tariff", "package", "product"] {
+                    let sub = &obj[nested];
+                    if sub.is_object() {
+                        for k in ["name", "title", "displayName", "label", "slug"] {
+                            if let Some(s) = clean_profile_text(&sub[k], 64) {
+                                self.subscription_plan = s;
+                                break;
+                            }
+                        }
+                    } else if let Some(s) = clean_profile_text(sub, 64) {
+                        self.subscription_plan = s;
+                    }
+                    if !self.subscription_plan.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+        if self.subscription_active.is_none() {
+            for k in [
+                "isActive",
+                "is_active",
+                "active",
+                "hasSubscription",
+                "has_subscription",
+                "hasActiveSubscription",
+                "has_active_subscription",
+                "isSubscribed",
+                "is_subscribed",
+                "subscribed",
+            ] {
+                if let Some(flag) = obj[k].as_bool() {
+                    self.subscription_active = Some(flag);
+                    if self.subscription_status.is_empty() {
+                        self.subscription_status = if flag {
+                            "Aktif".to_owned()
+                        } else {
+                            "Abonelik Yok".to_owned()
+                        };
+                    }
+                    break;
+                }
+            }
+        }
+        for k in ["status", "state", "subscriptionStatus", "subscription_status"] {
+            if let Some((active, label)) = parse_sub_status(&obj[k]) {
+                if self.subscription_active.is_none() {
+                    self.subscription_active = Some(active);
+                }
+                if self.subscription_status.is_empty()
+                    || matches!(
+                        self.subscription_status.as_str(),
+                        "Aktif" | "Abonelik Yok"
+                    )
+                {
+                    self.subscription_status = label.to_owned();
+                }
+                break;
+            }
+        }
+        if self.subscription_until.is_empty() {
+            for k in [
+                "expiresAt",
+                "expires_at",
+                "endDate",
+                "end_date",
+                "validUntil",
+                "valid_until",
+                "activeUntil",
+                "active_until",
+                "nextBillingDate",
+                "next_billing_date",
+                "renewalDate",
+                "renewal_date",
+                "periodEnd",
+                "period_end",
+                "expiredAt",
+                "expired_at",
+            ] {
+                if let Some(d) = format_date_value(&obj[k]) {
+                    self.subscription_until = d;
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn merge_json(&mut self, root: &JsonValue) {
+        let mut nodes = vec![root];
+        let unwrapped = unwrap(root);
+        if !std::ptr::eq(unwrapped, root) {
+            nodes.push(unwrapped);
+        }
+        for key in ["user", "profile", "account", "user_data", "userData"] {
+            if root[key].is_object() {
+                nodes.push(&root[key]);
+            }
+            if unwrapped[key].is_object() {
+                nodes.push(&unwrapped[key]);
+            }
+        }
+
+        for obj in &nodes {
+            if self.display_name.is_empty() {
+                for k in [
+                    "displayName",
+                    "display_name",
+                    "fullName",
+                    "full_name",
+                    "name",
+                    "nickname",
+                    "username",
+                    "preferred_username",
+                ] {
+                    if let Some(s) = clean_profile_text(&obj[k], 64) {
+                        self.display_name = s;
+                        break;
+                    }
+                }
+                if self.display_name.is_empty() {
+                    let first = clean_profile_text(&obj["firstName"], 32)
+                        .or_else(|| clean_profile_text(&obj["first_name"], 32));
+                    let last = clean_profile_text(&obj["lastName"], 32)
+                        .or_else(|| clean_profile_text(&obj["last_name"], 32));
+                    let full = [first, last]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !full.is_empty() {
+                        self.display_name = full;
+                    }
+                }
+            }
+            if self.email.is_empty() {
+                for k in ["email", "mail", "userEmail", "user_email"] {
+                    if let Some(s) = clean_profile_text(&obj[k], 80) {
+                        if s.contains('@') {
+                            self.email = s;
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.country.is_empty() {
+                for k in [
+                    "countryName",
+                    "country_name",
+                    "country",
+                    "countryCode",
+                    "country_code",
+                    "region",
+                    "locale",
+                ] {
+                    if let Some(s) = clean_profile_text(&obj[k], 40) {
+                        self.country = s;
+                        break;
+                    }
+                }
+            }
+            self.merge_subscription_obj(obj);
+            for sub_key in [
+                "activeSubscription",
+                "active_subscription",
+                "currentSubscription",
+                "current_subscription",
+                "subscription",
+                "membership",
+                "billing",
+            ] {
+                let sub = &obj[sub_key];
+                if sub.is_object() {
+                    self.merge_subscription_obj(sub);
+                }
+            }
+            for arr_key in ["subscriptions", "items", "results"] {
+                let arr = &obj[arr_key];
+                if arr.is_array() {
+                    pick_best_subscription(self, arr);
+                }
+            }
+        }
+        if unwrapped.is_array() {
+            pick_best_subscription(self, unwrapped);
+        } else if root.is_array() {
+            pick_best_subscription(self, root);
+        }
+    }
+}
+
+fn pick_best_subscription(profile: &mut Profile, arr: &JsonValue) {
+    let mut active_candidate: Option<&JsonValue> = None;
+    let mut fallback_candidate: Option<&JsonValue> = None;
+    for item in arr.members().take(16) {
+        if !item.is_object() {
+            continue;
+        }
+        if fallback_candidate.is_none() {
+            fallback_candidate = Some(item);
+        }
+        let is_act = ["isActive", "is_active", "active"]
+            .iter()
+            .find_map(|k| item[*k].as_bool())
+            .or_else(|| {
+                ["status", "state"]
+                    .iter()
+                    .find_map(|k| parse_sub_status(&item[*k]).map(|(a, _)| a))
+            })
+            .unwrap_or(false);
+        if is_act {
+            active_candidate = Some(item);
+            break;
+        }
+    }
+    if let Some(best) = active_candidate.or(fallback_candidate) {
+        profile.merge_subscription_obj(best);
+    }
+}
+
+fn fetch_profile(session: Session) -> Profile {
+    let mut profile = Profile::from_jwt(&session.authorization);
+    for path in [
+        "/api/v1/user/profile",
+        "/api/v1/users/profile",
+        "/api/v1/user",
+        "/api/v1/auth/user",
+        "/api/v1/auth/me",
+    ] {
+        let Ok((status, raw)) = request(path, None, Some(&session)) else {
+            continue;
+        };
+        if matches!(status, 401 | 403 | 429) {
+            break;
+        }
+        if status == 200 {
+            if let Ok(json) = json::parse(&raw) {
+                profile.merge_json(&json);
+                break;
+            }
+        }
+    }
+    if profile.subscription_active.is_none() || profile.subscription_plan.is_empty() {
+        for path in [
+            "/api/v1/billing/subscriptions",
+            "/api/v1/user/subscription",
+            "/api/v1/user/subscriptions",
+            "/api/v1/subscriptions/current",
+            "/api/v1/subscriptions",
+        ] {
+            let Ok((status, raw)) = request(path, None, Some(&session)) else {
+                continue;
+            };
+            if matches!(status, 401 | 403 | 429) {
+                break;
+            }
+            if status == 200 {
+                if let Ok(json) = json::parse(&raw) {
+                    profile.merge_json(&json);
+                    if profile.subscription_active.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    profile.loaded = true;
+    profile
+}
+
 impl Account {
     pub fn restore(&mut self) {
         self.persistent = true;
         match vault::load() {
             Ok(Some(s)) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     self.last_game = vault::resume().map(|(id, _)| id);
                 }
                 self.session = Some(s);
+                self.start_profile_fetch();
                 self.refresh();
             }
             Ok(None) => (),
             Err(err) => self.storage_error = Some(err),
         }
     }
-    #[cfg(windows)]
+    pub fn start_profile_fetch(&mut self) {
+        if !self.persistent || self.profile_loading || self.profile.loaded {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let (tx, rx) = channel();
+        self.profile_loading = true;
+        self.profile_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(fetch_profile(session));
+        });
+    }
+    fn poll_profile(&mut self) {
+        let Some(rx) = &self.profile_rx else { return };
+        match rx.try_recv() {
+            Ok(p) => {
+                self.profile = p;
+                self.profile_loading = false;
+                self.profile_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => (),
+            Err(_) => {
+                self.profile.loaded = true;
+                self.profile_loading = false;
+                self.profile_rx = None;
+            }
+        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn stream_session(&self) -> Option<Session> {
         self.session_clone()
     }
@@ -594,6 +1067,7 @@ impl Account {
             self.storage_error = vault::save(&session).err()
         }
         self.session = Some(session);
+        self.start_profile_fetch();
     }
     fn reset(&mut self) {
         let persistent = self.persistent;
@@ -646,15 +1120,15 @@ impl Account {
         self.started
             .map(|s| QR_LIFETIME.as_secs().saturating_sub(s.elapsed().as_secs()))
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn browser_status(&self) -> Option<bool> {
         self.approval.as_ref().and_then(|a| a.opened)
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn browser_login(&mut self) {
         self.approve_with(open_approval);
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn approve_with(&mut self, open: impl FnOnce(&str) -> bool) {
         if self.connected() {
             return;
@@ -688,7 +1162,7 @@ impl Account {
             return;
         };
         self.qr = Some(qr);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.approval = Some(Approval { url, opened: None });
         }
@@ -703,6 +1177,7 @@ impl Account {
         });
     }
     pub fn poll(&mut self) {
+        self.poll_profile();
         self.schedule();
         self.finish_pending();
     }
@@ -722,7 +1197,7 @@ impl Account {
         self.fetching_info = false;
         self.cancel = None;
         self.qr = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.approval = None;
         }
@@ -875,7 +1350,7 @@ fn qr_local_lifecycle() {
     assert!(!account.connected());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn browser_login_reuses_qr_until_cancel_or_timeout() {
     let mut account = Account::default();
@@ -903,7 +1378,7 @@ fn browser_login_reuses_qr_until_cancel_or_timeout() {
     assert!(account.approval.is_none() && account.pending.is_none());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn browser_login_clears_rejected_link_and_cannot_log_out() {
     let mut account = Account::default();
@@ -1184,5 +1659,49 @@ mod sync_tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn profile_and_subscription_parsing() {
+        // Active Ultra subscription with ISO date + user info
+        let mut p = Profile::default();
+        p.merge_json(
+            &json::parse(
+                r#"{"data":{"firstName":"Ali","lastName":"Yılmaz","email":"ali@example.com","country":"TR","subscription":{"status":"ACTIVE","plan":{"name":"Boosteroid Ultra"},"expiresAt":"2027-01-25T12:00:00Z"}}}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(p.display_name, "Ali Yılmaz");
+        assert_eq!(p.email, "ali@example.com");
+        assert_eq!(p.country, "TR");
+        assert_eq!(p.subscription_active, Some(true));
+        assert_eq!(p.subscription_status, "Aktif");
+        assert_eq!(p.subscription_plan, "Boosteroid Ultra");
+        assert_eq!(p.subscription_until, "2027-01-25");
+
+        // Subscriptions array: expired first, active second -> must prefer active
+        let mut arr_p = Profile::default();
+        arr_p.merge_json(
+            &json::parse(
+                r#"{"subscriptions":[{"status":"EXPIRED","planName":"Old Plan","endDate":1704067200},{"status":"TRIALING","planName":"Standard","endDate":1798761600}]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(arr_p.subscription_active, Some(true));
+        assert_eq!(arr_p.subscription_status, "Deneme");
+        assert_eq!(arr_p.subscription_plan, "Standard");
+        assert_eq!(arr_p.subscription_until, "2027-01-01");
+
+        // Cancelled / expired subscription
+        let mut exp_p = Profile::default();
+        exp_p.merge_json(&json::parse(r#"{"isActive":false,"status":"EXPIRED"}"#).unwrap());
+        assert_eq!(exp_p.subscription_active, Some(false));
+        assert_eq!(exp_p.subscription_status, "Süresi Doldu");
+
+        // JWT fallback claims ({"name":"Deniz","email":"deniz@example.com"})
+        let jwt = "Bearer e30.eyJuYW1lIjoiRGVuaXoiLCJlbWFpbCI6ImRlbml6QGV4YW1wbGUuY29tIn0.sig";
+        let jp = Profile::from_jwt(jwt);
+        assert_eq!(jp.display_name, "Deniz");
+        assert_eq!(jp.email, "deniz@example.com");
     }
 }

@@ -74,7 +74,7 @@ Canlı oynatma ve ayrıntı ekranındaki test Windows x64 için medya desteği e
 
 Crownsoid hesap ve katalog için curl, yayın API'si ve WebSocket için Windows WinHTTP, medya için yerel WebRTC ve FFmpeg kullanır. Tarayıcıyla girişte yalnızca Boosteroid’in tek kullanımlık onay bağlantısı açılır. Uygulamada kayıtlı erişim ve yenileme anahtarları tarayıcıya aktarılmaz. Eski web profilleri okunmaz veya silinmez. Sorun bildirirken yalnızca ekrandaki hata metnini ve sayısal kodları paylaşın. Oturum kimliğinizi, erişim belirtecinizi veya bağlantı sorgunuzu paylaşmayın.
 
-Windows x64, Android / Android TV ve PS4 standalone sürümleri yerel WebRTC oyun yayınını destekler. Boosteroid sunucu MS gecikme testi Ayarlar üzerinden çalıştırılabilir. Linux ve macOS için canlı oyun yayını henüz eklenmemiştir.
+Windows x64, macOS (`12.0+`, `arm64` / `x64`), Android / Android TV ve PS4 standalone sürümleri yerel WebRTC oyun yayınını destekler. macOS tarafında `libdatachannel.dylib` ve FFmpeg (`libavcodec`, `libavutil`, `libswscale`) kütüphaneleri uygulama paketinin `Contents/Frameworks` klasöründen veya Homebrew (`/opt/homebrew/lib`, `/usr/local/lib`) üzerinden yüklenir. Hesap ekranında giriş yapan kullanıcının profil bilgileri ve abonelik durumu gösterilir. Boosteroid sunucu MS gecikme testi Ayarlar üzerinden çalıştırılabilir. Linux için canlı oyun yayını henüz eklenmemiştir.
 
 Protokol referansı olarak [OpenStroid](https://github.com/OpenCloudGaming/OpenStroid) kaynak kodu incelendi ve oturum/giriş akışı Rust’a uyarlandı; OpenStroid çalıştırılmaz.
 
