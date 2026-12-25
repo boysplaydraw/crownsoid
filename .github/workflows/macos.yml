@@ -75,9 +75,9 @@ jobs:
             -DGLFW_BUILD_WAYLAND=OFF
           cmake --build "$RUNNER_TEMP/build" --parallel 4
           cmake --install "$RUNNER_TEMP/build"
-      - name: Build libdatachannel v0.22.6 (media enabled)
+      - name: Build libdatachannel v0.25.0 (media enabled)
         run: |
-          git clone --depth 1 --branch v0.22.6 --recurse-submodules --shallow-submodules \
+          git clone --depth 1 --branch v0.25.0 --recurse-submodules --shallow-submodules \
             https://github.com/paullouisageneau/libdatachannel.git "$RUNNER_TEMP/libdatachannel"
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           cmake -S "$RUNNER_TEMP/libdatachannel" -B "$RUNNER_TEMP/build-rtc" \
@@ -127,7 +127,7 @@ jobs:
             --disable-avdevice \
             --disable-avformat \
             --disable-avfilter \
-            --disable-swresample \
+            --enable-swresample \
             --disable-postproc \
             --enable-avutil \
             --enable-avcodec \
@@ -140,7 +140,7 @@ jobs:
             --extra-ldflags="-mmacosx-version-min=12.0"
           make -j4
           make install
-          ls -la "$RUNNER_TEMP/local/lib"/libav* "$RUNNER_TEMP/local/lib"/libswscale*
+          ls -la "$RUNNER_TEMP/local/lib"/libav* "$RUNNER_TEMP/local/lib"/libswresample* "$RUNNER_TEMP/local/lib"/libswscale*
       - name: Run unit tests
         env:
           RUSTFLAGS: -L native=${{ runner.temp }}/local/lib
@@ -182,7 +182,7 @@ jobs:
           install_name_tool -change "$DYLIB_REF" "@executable_path/../Frameworks/$DYLIB_NAME" "$APP/Contents/MacOS/crownsoid"
 
           # Bundle media dylibs (libdatachannel + minimal LGPL FFmpeg 7.1.1) and rewrite non-system deps transitively.
-          for MEDIA_LIB in libdatachannel.dylib libavutil.59.dylib libavcodec.61.dylib libswscale.8.dylib; do
+          for MEDIA_LIB in libdatachannel.dylib libavutil.59.dylib libswresample.5.dylib libavcodec.61.dylib libswscale.8.dylib; do
             SRC_PATH=$(python3 -c 'import os,sys; p=sys.argv[1]; assert os.path.exists(p), p; print(os.path.realpath(p))' "$RUNNER_TEMP/local/lib/$MEDIA_LIB")
             cp "$SRC_PATH" "$APP/Contents/Frameworks/$MEDIA_LIB"
             chmod +x "$APP/Contents/Frameworks/$MEDIA_LIB"
