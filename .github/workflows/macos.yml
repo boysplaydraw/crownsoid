@@ -88,10 +88,13 @@ jobs:
             exit 1
           fi
 
+          BUILD_NUM=$(git rev-list --count HEAD)
           ICON_BASE="$RUNNER_TEMP/icon_1024.png"
           ICONSET="$RUNNER_TEMP/AppIcon.iconset"
-          rm -rf "$ICONSET" "$ICON_BASE"
-          mkdir -p "$ICONSET"
+          XCASSETS="$RUNNER_TEMP/Assets.xcassets"
+          APPICONSET="$XCASSETS/AppIcon.appiconset"
+          rm -rf "$ICONSET" "$XCASSETS" "$ICON_BASE" "$RUNNER_TEMP/icon.plist"
+          mkdir -p "$ICONSET" "$APPICONSET"
           cat > "$RUNNER_TEMP/make_icon.swift" <<'SWIFT'
           import Foundation
           import CoreGraphics
@@ -145,6 +148,25 @@ jobs:
           ctx.addPath(bar)
           ctx.fillPath()
 
+          // Verify rendered pixels are not blank (center crown = Mint, upper squircle = Navy).
+          guard let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else {
+              fputs("Missing icon pixel buffer\n", stderr)
+              exit(1)
+          }
+          let centerOff = (512 * size + 512) * 4
+          let bgOff = (168 * size + 512) * 4
+          let (cR, cG, cB, cA) = (raw[centerOff], raw[centerOff+1], raw[centerOff+2], raw[centerOff+3])
+          let (bR, bG, bB, bA) = (raw[bgOff], raw[bgOff+1], raw[bgOff+2], raw[bgOff+3])
+          print("Icon center RGBA=(\(cR),\(cG),\(cB),\(cA)) bg RGBA=(\(bR),\(bG),\(bB),\(bA))")
+          guard cG > 200 && cA == 255 else {
+              fputs("Center crown pixel check failed\n", stderr)
+              exit(1)
+          }
+          guard bR < 20 && bG < 25 && bB < 35 && bA == 255 else {
+              fputs("Squircle background pixel check failed\n", stderr)
+              exit(1)
+          }
+
           let img = ctx.makeImage()!
           let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
           let dest = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil)!
@@ -159,9 +181,43 @@ jobs:
             SZ="${entry%%:*}"
             NAME="${entry#*:}"
             sips -z "$SZ" "$SZ" "$ICON_BASE" --out "$ICONSET/$NAME" >/dev/null
+            cp "$ICONSET/$NAME" "$APPICONSET/$NAME"
           done
-          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+          cat > "$XCASSETS/Contents.json" <<'JSON'
+          { "info": { "author": "xcode", "version": 1 } }
+          JSON
+          cat > "$APPICONSET/Contents.json" <<'JSON'
+          {
+            "images": [
+              { "size": "16x16",   "idiom": "mac", "filename": "icon_16x16.png",      "scale": "1x" },
+              { "size": "16x16",   "idiom": "mac", "filename": "icon_16x16@2x.png",   "scale": "2x" },
+              { "size": "32x32",   "idiom": "mac", "filename": "icon_32x32.png",      "scale": "1x" },
+              { "size": "32x32",   "idiom": "mac", "filename": "icon_32x32@2x.png",   "scale": "2x" },
+              { "size": "128x128", "idiom": "mac", "filename": "icon_128x128.png",    "scale": "1x" },
+              { "size": "128x128", "idiom": "mac", "filename": "icon_128x128@2x.png", "scale": "2x" },
+              { "size": "256x256", "idiom": "mac", "filename": "icon_256x256.png",    "scale": "1x" },
+              { "size": "256x256", "idiom": "mac", "filename": "icon_256x256@2x.png", "scale": "2x" },
+              { "size": "512x512", "idiom": "mac", "filename": "icon_512x512.png",    "scale": "1x" },
+              { "size": "512x512", "idiom": "mac", "filename": "icon_512x512@2x.png", "scale": "2x" }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          JSON
+
+          xcrun actool --compile "$APP/Contents/Resources" \
+            --platform macosx \
+            --minimum-deployment-target 12.0 \
+            --app-icon AppIcon \
+            --output-partial-info-plist "$RUNNER_TEMP/icon.plist" \
+            "$XCASSETS"
+          if [ ! -s "$APP/Contents/Resources/AppIcon.icns" ]; then
+            iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+          fi
           test -s "$APP/Contents/Resources/AppIcon.icns"
+          test -s "$APP/Contents/Resources/Assets.car"
+          ls -lh "$APP/Contents/Resources/AppIcon.icns" "$APP/Contents/Resources/Assets.car"
+          sips -g pixelWidth -g pixelHeight "$APP/Contents/Resources/AppIcon.icns"
 
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -172,15 +228,17 @@ jobs:
             <key>CFBundleDisplayName</key><string>Crownsoid</string>
             <key>CFBundleIdentifier</key><string>dev.crownsoid.Crownsoid</string>
             <key>CFBundleExecutable</key><string>crownsoid</string>
-            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+            <key>CFBundleIconName</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${BUILD_NUM}</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
+          plutil -lint "$APP/Contents/Info.plist"
 
           cp LICENSE assets/OFL.txt assets/raylib-LICENSE assets/qrcodegen-LICENSE "$APP/Contents/Resources/licenses/"
 
@@ -188,12 +246,32 @@ jobs:
           codesign --verify --deep --strict "$APP"
 
           STAGE="$RUNNER_TEMP/dmg-stage"
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE" target/macos
-          cp -R "$APP" "$STAGE/Crownsoid.app"
-          ln -s /Applications "$STAGE/Applications"
+          RW_DMG="$RUNNER_TEMP/crownsoid-rw.dmg"
           DMG="target/macos/Crownsoid-macos-${LABEL}.dmg"
-          hdiutil create -volname "Crownsoid" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          rm -rf "$STAGE" "$RW_DMG" "$DMG"
+          mkdir -p "$STAGE" target/macos
+          ditto "$APP" "$STAGE/Crownsoid.app"
+          ln -s /Applications "$STAGE/Applications"
+          cp "$APP/Contents/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
+
+          hdiutil create -volname "Crownsoid" -srcfolder "$STAGE" -ov -format UDRW "$RW_DMG"
+          MOUNT_DIR=""
+          cleanup_mount() {
+            if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
+              hdiutil detach "$MOUNT_DIR" -force || true
+            fi
+          }
+          trap cleanup_mount EXIT
+          MOUNT_DIR=$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | awk '/\/Volumes\//{print substr($0, index($0, "/Volumes/")); exit}')
+          test -n "$MOUNT_DIR"
+          xcrun SetFile -a C "$MOUNT_DIR"
+          xcrun SetFile -a B "$MOUNT_DIR/Crownsoid.app"
+          sync
+          hdiutil detach "$MOUNT_DIR"
+          MOUNT_DIR=""
+          trap - EXIT
+
+          hdiutil convert "$RW_DMG" -format UDZO -o "$DMG"
           hdiutil verify "$DMG"
           ls -lh "$DMG"
       - uses: actions/upload-artifact@v4
