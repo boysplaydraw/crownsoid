@@ -375,12 +375,35 @@ fn hero(a: &App, t: &Theme) {
     let y = if second.is_empty() { 239. } else { 188. };
     line(311., y - 24., 334., y - 24., 2., MINT);
     label(t.bold, top, 346., y - 33., 15., MINT);
-    let title_size = (370. / width(t.bold, first, 54.)).min(1.) * 54.;
+    let title_max = if connected { 262. } else { 370. };
+    let title_size = (title_max / width(t.bold, first, 54.)).min(1.) * 54.;
     label(t.bold, first, 308., y, title_size, WHITE);
     if !second.is_empty() {
         label(t.bold, second, 308., y + 55., 54., WHITE)
     }
-    label(t.regular, body, 311., 322., 20., SUB);
+    if connected {
+        let mut words = body.split_whitespace().peekable();
+        for i in 0..2 {
+            let mut line_txt = String::new();
+            while let Some(&word) = words.peek() {
+                let prev = line_txt.len();
+                if prev > 0 {
+                    line_txt.push(' ');
+                }
+                line_txt.push_str(word);
+                if width(t.regular, &line_txt, 18.) > 262. && prev > 0 {
+                    line_txt.truncate(prev);
+                    break;
+                }
+                words.next();
+            }
+            if !line_txt.is_empty() {
+                label(t.regular, &line_txt, 311., 314. + i as f32 * 24., 18., SUB);
+            }
+        }
+    } else {
+        label(t.regular, body, 311., 322., 20., SUB);
+    }
     let hint_y = if connected { 529. } else { 523. };
     if scanning {
         let s = a.account.remaining().unwrap_or(0);
@@ -418,7 +441,7 @@ fn hero(a: &App, t: &Theme) {
 }
 fn draw_profile_card(a: &App, t: &Theme) {
     let p = &a.account.profile;
-    let card = Rect(560., 158., 518., 356.);
+    let card = Rect(594., 158., 484., 356.);
     bordered(card, 16., CARD, BORDER, 1.2);
 
     // Avatar badge with initials
@@ -453,7 +476,7 @@ fn draw_profile_card(a: &App, t: &Theme) {
 
     label(
         t.bold,
-        &fit(t.bold, display, 22., 390.),
+        &fit(t.bold, display, 22., 358.),
         card.0 + 98.,
         card.1 + 31.,
         22.,
@@ -468,7 +491,7 @@ fn draw_profile_card(a: &App, t: &Theme) {
     };
     label(
         t.regular,
-        &fit(t.regular, sub_line, 15.5, 390.),
+        &fit(t.regular, sub_line, 15.5, 358.),
         card.0 + 98.,
         card.1 + 61.,
         15.5,
@@ -528,7 +551,7 @@ fn draw_profile_card(a: &App, t: &Theme) {
     label(t.regular, "Plan", card.0 + 28., card.1 + 240., 14.5, MUTED);
     label(
         t.bold,
-        &fit(t.bold, plan_val, 16.5, 340.),
+        &fit(t.bold, plan_val, 16.5, 290.),
         card.0 + 168.,
         card.1 + 239.,
         16.5,
@@ -543,7 +566,7 @@ fn draw_profile_card(a: &App, t: &Theme) {
     label(t.regular, "Bitiş / Yenileme", card.0 + 28., card.1 + 276., 14.5, MUTED);
     label(
         t.bold,
-        &fit(t.bold, until_val, 16.5, 300.),
+        &fit(t.bold, until_val, 16.5, 290.),
         card.0 + 168.,
         card.1 + 275.,
         16.5,

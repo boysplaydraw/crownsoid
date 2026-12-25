@@ -88,6 +88,81 @@ jobs:
             exit 1
           fi
 
+          ICON_BASE="$RUNNER_TEMP/icon_1024.png"
+          ICONSET="$RUNNER_TEMP/AppIcon.iconset"
+          rm -rf "$ICONSET" "$ICON_BASE"
+          mkdir -p "$ICONSET"
+          cat > "$RUNNER_TEMP/make_icon.swift" <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          import ImageIO
+          import UniformTypeIdentifiers
+
+          let size = 1024
+          let cs = CGColorSpaceCreateDeviceRGB()
+          let ctx = CGContext(
+              data: nil,
+              width: size,
+              height: size,
+              bitsPerComponent: 8,
+              bytesPerRow: size * 4,
+              space: cs,
+              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          )!
+          ctx.clear(CGRect(x: 0, y: 0, width: size, height: size))
+
+          // Flip to top-left origin to match SVG coordinates (256x256 viewBox scaled 4x).
+          ctx.translateBy(x: 0, y: CGFloat(size))
+          ctx.scaleBy(x: 4.0, y: -4.0)
+
+          let body = CGPath(roundedRect: CGRect(x: 24, y: 24, width: 208, height: 208),
+                            cornerWidth: 46, cornerHeight: 46, transform: nil)
+          ctx.setFillColor(red: 8/255, green: 13/255, blue: 20/255, alpha: 1.0)
+          ctx.addPath(body)
+          ctx.fillPath()
+
+          ctx.setStrokeColor(red: 34/255, green: 48/255, blue: 68/255, alpha: 1.0)
+          ctx.setLineWidth(5.0)
+          ctx.addPath(body)
+          ctx.strokePath()
+
+          // Crown polygon matching linux/dev.crownsoid.Crownsoid.svg centered cleanly.
+          ctx.setFillColor(red: 101/255, green: 239/255, blue: 209/255, alpha: 1.0)
+          let crown = CGMutablePath()
+          crown.move(to: CGPoint(x: 56, y: 86))
+          crown.addLine(to: CGPoint(x: 100, y: 116))
+          crown.addLine(to: CGPoint(x: 128, y: 66))
+          crown.addLine(to: CGPoint(x: 156, y: 116))
+          crown.addLine(to: CGPoint(x: 200, y: 86))
+          crown.addLine(to: CGPoint(x: 182, y: 158))
+          crown.addLine(to: CGPoint(x: 74, y: 158))
+          crown.closeSubpath()
+          ctx.addPath(crown)
+          ctx.fillPath()
+
+          let bar = CGPath(roundedRect: CGRect(x: 75, y: 169, width: 106, height: 14),
+                           cornerWidth: 7, cornerHeight: 7, transform: nil)
+          ctx.addPath(bar)
+          ctx.fillPath()
+
+          let img = ctx.makeImage()!
+          let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
+          let dest = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil)!
+          CGImageDestinationAddImage(dest, img, nil)
+          guard CGImageDestinationFinalize(dest) else {
+              fputs("Failed to write icon PNG\n", stderr)
+              exit(1)
+          }
+          SWIFT
+          swift "$RUNNER_TEMP/make_icon.swift" "$ICON_BASE"
+          for entry in "16:icon_16x16.png" "32:icon_16x16@2x.png" "32:icon_32x32.png" "64:icon_32x32@2x.png" "128:icon_128x128.png" "256:icon_128x128@2x.png" "256:icon_256x256.png" "512:icon_256x256@2x.png" "512:icon_512x512.png" "1024:icon_512x512@2x.png"; do
+            SZ="${entry%%:*}"
+            NAME="${entry#*:}"
+            sips -z "$SZ" "$SZ" "$ICON_BASE" --out "$ICONSET/$NAME" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+          test -s "$APP/Contents/Resources/AppIcon.icns"
+
           cat > "$APP/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -97,6 +172,7 @@ jobs:
             <key>CFBundleDisplayName</key><string>Crownsoid</string>
             <key>CFBundleIdentifier</key><string>dev.crownsoid.Crownsoid</string>
             <key>CFBundleExecutable</key><string>crownsoid</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
