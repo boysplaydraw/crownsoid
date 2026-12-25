@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.19" date="2026-12-25">
+      <description>
+        <p>Full native WebRTC game streaming on Linux (x64 and arm64) with runtime-loaded OpenSSL (libssl.so.3/1.1), libdatachannel.so, and FFmpeg 4.4–8 while preserving glibc 2.35 compatibility, plus cover artwork, secret-tool session resume, xdg-open browser login, macOS streaming, and account profile/subscription display.</p>
+        <p xml:lang="tr">glibc 2.35 uyumluluğunu koruyarak çalışma zamanında yüklenen OpenSSL (libssl.so.3/1.1), libdatachannel.so ve FFmpeg 4.4–8 ile Linux (x64 ve arm64) yerel WebRTC oyun yayını, kapak görselleri, secret-tool oturum devam ettirme, xdg-open tarayıcıyla giriş, macOS yayın desteği ve hesap profil/abonelik kartı.</p>
+      </description>
+    </release>
     <release version="0.1.18" date="2026-12-22">
       <description>
         <p>Accurate Boosteroid store extraction (Steam, Epic Games, Rockstar Games Launcher, Ubisoft Connect, EA App, Xbox, Battle.net, etc.) without listing unsupported stores, plus single and multi-select store filtering across all platforms.</p>

@@ -2,6 +2,12 @@
 
 Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
 
+## v0.1.19 (2026-12-25)
+- Linux yerel WebRTC oyun yayını (`x64` ve `arm64`): `dlopen`/`dlsym` ile çalışma zamanında yüklenen OpenSSL (`libssl.so.3` / `libssl.so.1.1`), `libdatachannel.so` ve FFmpeg 4.4–8 (`libavcodec`, `libavutil`, `libswscale`) desteği eklendi; `glibc <= 2.35` uyumluluğu ve sıfır ek `DT_NEEDED` bağımlılığı korundu.
+- Linux kapak görselleri (Raylib bellek içi çözücü), `secret-tool` üzerinden `boosteroid-resume` oturum devam ettirme ve `xdg-open` ile tarayıcıyla giriş (Flatpak `curl` uyumlu).
+- macOS yerel WebRTC oyun yayını: `Security.framework` TLS WebSocket istemcisi, `libdatachannel.dylib`, FFmpeg 7/8 ve Keychain oturum devam ettirme (`BoosteroidResume`).
+- Hesap ekranında profil bilgileri ve abonelik durumu kartı; Linux/macOS için `impl Drop for Socket`, `decode_cover` ve yinelenen oyun satırı çizimi düzeltmeleri.
+
 ## v0.1.18 (2026-12-22)
 - Gerçek mağaza algılama (Windows/Linux, Android, PS4): Boosteroid API yanıtlarındaki `store`, `stores`, `launcher`, `platform`, `distribution`, `provider`, `drm`, `client`, `vendor`, `marketplace` alanları ile ikon/etiket ve başlık/slug geri dönüşü taranarak gerçek mağazalar (`Steam`, `Epic Games`, `Rockstar Games Launcher`, `Ubisoft Connect`, `EA App`, `Xbox`, `Battle.net`, `Wargaming`, `Riot Games`, `GOG`, `Standalone`) otomatik algılanır. Desteklenmeyen veya kütüphanede oyunu olmayan mağazalar listeye eklenmez.
 - Tek ve çoklu mağaza filtresi: tüm platformlarda aynı anda birden fazla mağaza seçilip filtrelenebilir (ör. `Steam` + `Rockstar Games Launcher`), çoklu mağaza oyunları her mağazasında ayrı ayrı sayılır ve filtrelenir.

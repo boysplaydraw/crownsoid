@@ -14,7 +14,7 @@ mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.18";
+const VERSION: &str = "0.1.19";
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;

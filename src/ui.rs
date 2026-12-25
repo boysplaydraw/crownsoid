@@ -895,9 +895,9 @@ fn draw_settings_panels(a: &App, t: &Theme) {
             }
             bordered(Rect(292., 554., 776., 94.), 10., CARD, BORDER, 1.);
             let fallback = [
-                "• Gerçek mağaza algılama ve tek/çoklu seçim mağaza filtresi".to_owned(),
-                "• Canlı GitHub değişiklik günlüğü (yeni sürüm ve Hakkında ekranında)".to_owned(),
-                "• PS4 v01.20 oturum sonlandırma, oyun değiştirme ve drift koruması".to_owned(),
+                "• Linux yerel WebRTC oyun yayını, kapak görselleri, oturum devam ve xdg-open girişi".to_owned(),
+                "• macOS yerel WebRTC oyun yayını (Security.framework TLS, Keychain devam kaydı)".to_owned(),
+                "• Hesap ekranında profil bilgileri ve abonelik durumu kartı".to_owned(),
             ];
             let (title, is_new, lines): (String, bool, &[String]) =
                 if let Some(info) = a.updater.available().filter(|i| !i.notes.is_empty()) {
@@ -913,7 +913,7 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                         &entry.lines,
                     )
                 } else {
-                    ("Değişiklik Günlüğü (v0.1.18)".to_owned(), false, &fallback)
+                    ("Değişiklik Günlüğü (v0.1.19)".to_owned(), false, &fallback)
                 };
             label(
                 t.bold,
