@@ -10,6 +10,7 @@ permissions:
   contents: write
 jobs:
   build:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,7 +25,40 @@ jobs:
       - name: Install media build tools
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: brew install openssl@3 meson ninja pkg-config nasm
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          set -euo pipefail
+          OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
+          if [ -z "$OPENSSL_PREFIX" ] || [ ! -d "$OPENSSL_PREFIX/include/openssl" ]; then
+            brew install openssl@3
+            OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          fi
+          echo "OPENSSL_PREFIX=$OPENSSL_PREFIX"
+          ls -la "$OPENSSL_PREFIX/lib"/libssl* "$OPENSSL_PREFIX/lib"/libcrypto*
+
+          if ! command -v pkg-config >/dev/null 2>&1; then
+            brew install pkg-config
+          fi
+          if [ "${{ matrix.arch }}" = "x86_64" ] && ! command -v nasm >/dev/null 2>&1; then
+            brew install nasm
+          fi
+
+          python3 -m venv "$RUNNER_TEMP/venv"
+          PKGS="meson"
+          if ! command -v ninja >/dev/null 2>&1; then
+            PKGS="$PKGS ninja"
+          fi
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet $PKGS
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+
+          meson --version
+          ninja --version
+          pkg-config --version
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            nasm -v
+          fi
       - name: Build raylib 5.5
         run: |
           git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git "$RUNNER_TEMP/raylib"
@@ -55,6 +89,7 @@ jobs:
             -DNO_TESTS=ON \
             -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
             -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_arch }} \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/local"
@@ -181,6 +216,11 @@ jobs:
               cand = os.path.join(local_lib, base)
               if os.path.exists(cand):
                   return os.path.realpath(cand)
+              build_rtc = os.path.join(os.environ.get("RUNNER_TEMP", ""), "build-rtc")
+              if build_rtc and os.path.isdir(build_rtc):
+                  for root, _, names in os.walk(build_rtc):
+                      if base in names:
+                          return os.path.realpath(os.path.join(root, base))
               raise FileNotFoundError(f"Cannot resolve non-system dependency: {dep}")
 
           processed = set()
@@ -393,7 +433,7 @@ jobs:
           echo "--- Live verification of bundled libdatachannel + FFmpeg ---"
           DYLD_LIBRARY_PATH="$APP/Contents/Frameworks" \
           RUSTFLAGS="-L native=$RUNNER_TEMP/local/lib" \
-            cargo test --locked --offline -- --ignored \
+            cargo test --locked --offline -- --ignored --exact \
             native::native_offers native::avcodec::software_decoders native::avcodec::display_ready_rgba_and_opus
 
           STAGE="$RUNNER_TEMP/dmg-stage"
