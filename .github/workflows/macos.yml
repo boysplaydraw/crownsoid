@@ -21,6 +21,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust target
         run: rustup target add ${{ matrix.rust_target }}
+      - name: Install media build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install openssl@3 meson ninja pkg-config nasm
       - name: Build raylib 5.5
         run: |
           git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git "$RUNNER_TEMP/raylib"
@@ -37,6 +41,71 @@ jobs:
             -DGLFW_BUILD_WAYLAND=OFF
           cmake --build "$RUNNER_TEMP/build" --parallel 4
           cmake --install "$RUNNER_TEMP/build"
+      - name: Build libdatachannel v0.22.6 (media enabled)
+        run: |
+          git clone --depth 1 --branch v0.22.6 --recurse-submodules --shallow-submodules \
+            https://github.com/paullouisageneau/libdatachannel.git "$RUNNER_TEMP/libdatachannel"
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          cmake -S "$RUNNER_TEMP/libdatachannel" -B "$RUNNER_TEMP/build-rtc" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DNO_MEDIA=OFF \
+            -DNO_WEBSOCKET=ON \
+            -DNO_EXAMPLES=ON \
+            -DNO_TESTS=ON \
+            -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/local"
+          cmake --build "$RUNNER_TEMP/build-rtc" --parallel 4
+          cmake --install "$RUNNER_TEMP/build-rtc"
+          ls -la "$RUNNER_TEMP/local/lib"/libdatachannel*
+      - name: Build minimal LGPL FFmpeg 7.1.1 + static dav1d 1.5.1
+        run: |
+          git clone --depth 1 --branch 1.5.1 https://github.com/videolan/dav1d.git "$RUNNER_TEMP/dav1d"
+          meson setup "$RUNNER_TEMP/build-dav1d" "$RUNNER_TEMP/dav1d" \
+            --default-library=static \
+            --buildtype=release \
+            --prefix="$RUNNER_TEMP/local" \
+            --libdir=lib \
+            -Denable_tools=false \
+            -Denable_tests=false \
+            -Denable_examples=false \
+            -Dc_args="-mmacosx-version-min=12.0"
+          ninja -C "$RUNNER_TEMP/build-dav1d"
+          ninja -C "$RUNNER_TEMP/build-dav1d" install
+
+          git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git "$RUNNER_TEMP/ffmpeg"
+          mkdir -p "$RUNNER_TEMP/build-ffmpeg"
+          cd "$RUNNER_TEMP/build-ffmpeg"
+          PKG_CONFIG_PATH="$RUNNER_TEMP/local/lib/pkgconfig" \
+          "$RUNNER_TEMP/ffmpeg/configure" \
+            --prefix="$RUNNER_TEMP/local" \
+            --enable-shared \
+            --disable-static \
+            --disable-programs \
+            --disable-doc \
+            --disable-network \
+            --disable-debug \
+            --disable-autodetect \
+            --disable-avdevice \
+            --disable-avformat \
+            --disable-avfilter \
+            --disable-swresample \
+            --disable-postproc \
+            --enable-avutil \
+            --enable-avcodec \
+            --enable-swscale \
+            --disable-everything \
+            --enable-decoder=h264,hevc,opus,libdav1d \
+            --enable-libdav1d \
+            --pkg-config-flags="--static" \
+            --extra-cflags="-mmacosx-version-min=12.0" \
+            --extra-ldflags="-mmacosx-version-min=12.0"
+          make -j4
+          make install
+          ls -la "$RUNNER_TEMP/local/lib"/libav* "$RUNNER_TEMP/local/lib"/libswscale*
       - name: Run unit tests
         env:
           RUSTFLAGS: -L native=${{ runner.temp }}/local/lib
@@ -75,15 +144,85 @@ jobs:
           fi
           cp "$DYLIB_SRC" "$APP/Contents/Frameworks/$DYLIB_NAME"
           chmod +x "$APP/Contents/Frameworks/$DYLIB_NAME"
-
-          install_name_tool -id "@executable_path/../Frameworks/$DYLIB_NAME" "$APP/Contents/Frameworks/$DYLIB_NAME"
           install_name_tool -change "$DYLIB_REF" "@executable_path/../Frameworks/$DYLIB_NAME" "$APP/Contents/MacOS/crownsoid"
+
+          # Bundle media dylibs (libdatachannel + minimal LGPL FFmpeg 7.1.1) and rewrite non-system deps transitively.
+          for MEDIA_LIB in libdatachannel.dylib libavutil.59.dylib libavcodec.61.dylib libswscale.8.dylib; do
+            SRC_PATH=$(python3 -c 'import os,sys; p=sys.argv[1]; assert os.path.exists(p), p; print(os.path.realpath(p))' "$RUNNER_TEMP/local/lib/$MEDIA_LIB")
+            cp "$SRC_PATH" "$APP/Contents/Frameworks/$MEDIA_LIB"
+            chmod +x "$APP/Contents/Frameworks/$MEDIA_LIB"
+          done
+
+          python3 - "$APP/Contents/Frameworks" "$RUNNER_TEMP/local/lib" <<'PY'
+          import os, shutil, subprocess, sys
+
+          fw_dir = os.path.abspath(sys.argv[1])
+          local_lib = os.path.abspath(sys.argv[2])
+
+          def is_system(dep: str) -> bool:
+              return dep.startswith("/usr/lib/") or dep.startswith("/System/")
+
+          def deps_of(path: str):
+              out = subprocess.check_output(["otool", "-L", path], text=True)
+              lines = out.splitlines()[1:]
+              res = []
+              for line in lines:
+                  line = line.strip()
+                  if line:
+                      res.append(line.split(" ", 1)[0])
+              return res
+
+          def resolve_dep(dep: str) -> str:
+              base = os.path.basename(dep)
+              if os.path.exists(os.path.join(fw_dir, base)):
+                  return os.path.join(fw_dir, base)
+              if os.path.isabs(dep) and os.path.exists(dep):
+                  return os.path.realpath(dep)
+              cand = os.path.join(local_lib, base)
+              if os.path.exists(cand):
+                  return os.path.realpath(cand)
+              raise FileNotFoundError(f"Cannot resolve non-system dependency: {dep}")
+
+          processed = set()
+          while True:
+              files = sorted(f for f in os.listdir(fw_dir) if f.endswith(".dylib"))
+              pending = [f for f in files if f not in processed]
+              if not pending:
+                  break
+              for fname in pending:
+                  processed.add(fname)
+                  fpath = os.path.join(fw_dir, fname)
+                  subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{fname}", fpath])
+                  for dep in deps_of(fpath):
+                      if is_system(dep) or dep.startswith("@loader_path/"):
+                          continue
+                      base = os.path.basename(dep)
+                      dest = os.path.join(fw_dir, base)
+                      if not os.path.exists(dest):
+                          src = resolve_dep(dep)
+                          shutil.copyfile(src, dest)
+                          os.chmod(dest, 0o755)
+                          print(f"Copied transitive dep: {dep} -> {base}")
+                      subprocess.check_call(["install_name_tool", "-change", dep, f"@loader_path/{base}", fpath])
+
+          # Strict audit: zero runner, user, or Homebrew paths allowed.
+          bad_tokens = ("/Users/", "/opt/homebrew/", "/usr/local/", os.environ.get("RUNNER_TEMP", "/__none__"))
+          for fname in sorted(f for f in os.listdir(fw_dir) if f.endswith(".dylib")):
+              fpath = os.path.join(fw_dir, fname)
+              print(f"--- otool -L {fname} ---")
+              out = subprocess.check_output(["otool", "-L", fpath], text=True)
+              print(out.strip())
+              for line in out.splitlines()[1:]:
+                  dep = line.strip().split(" ", 1)[0]
+                  if any(tok and tok in dep for tok in bad_tokens):
+                      raise SystemExit(f"Forbidden non-bundled reference in {fname}: {dep}")
+          PY
 
           echo "--- Binary arch & linked libraries ---"
           BIN_ARCH=$(lipo -archs "$APP/Contents/MacOS/crownsoid")
           test "$BIN_ARCH" = "$ARCH"
           otool -L "$APP/Contents/MacOS/crownsoid"
-          if otool -L "$APP/Contents/MacOS/crownsoid" | tail -n +2 | grep -E "$RUNNER_TEMP|/Users/"; then
+          if otool -L "$APP/Contents/MacOS/crownsoid" | tail -n +2 | grep -E "$RUNNER_TEMP|/Users/|/opt/homebrew/|/usr/local/"; then
             echo "Unexpected non-bundled dylib reference found"
             exit 1
           fi
@@ -241,9 +380,21 @@ jobs:
           plutil -lint "$APP/Contents/Info.plist"
 
           cp LICENSE assets/OFL.txt assets/raylib-LICENSE assets/qrcodegen-LICENSE "$APP/Contents/Resources/licenses/"
+          cp "$RUNNER_TEMP/libdatachannel/LICENSE" "$APP/Contents/Resources/licenses/libdatachannel-LICENSE"
+          cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "$APP/Contents/Resources/licenses/ffmpeg-LGPLv2.1"
+          cp "$RUNNER_TEMP/dav1d/COPYING" "$APP/Contents/Resources/licenses/dav1d-LICENSE"
 
+          for FW_DYLIB in "$APP/Contents/Frameworks"/*.dylib; do
+            codesign --force --sign - "$FW_DYLIB"
+          done
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
+
+          echo "--- Live verification of bundled libdatachannel + FFmpeg ---"
+          DYLD_LIBRARY_PATH="$APP/Contents/Frameworks" \
+          RUSTFLAGS="-L native=$RUNNER_TEMP/local/lib" \
+            cargo test --locked --offline -- --ignored \
+            native::native_offers native::avcodec::software_decoders native::avcodec::display_ready_rgba_and_opus
 
           STAGE="$RUNNER_TEMP/dmg-stage"
           RW_DMG="$RUNNER_TEMP/crownsoid-rw.dmg"
