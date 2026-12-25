@@ -472,6 +472,103 @@ impl Decoder {
         Ok(samples)
     }
 }
+#[cfg(target_os = "linux")]
+pub(crate) fn decode_image(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    if bytes.len() < 8 || bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let codec_name = if bytes.starts_with(b"\xff\xd8") {
+        c"mjpeg"
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        c"webp"
+    } else if bytes.starts_with(b"\x89PNG") {
+        c"png"
+    } else if bytes.starts_with(b"BM") {
+        c"bmp"
+    } else if bytes.starts_with(b"GIF8") {
+        c"gif"
+    } else {
+        return None;
+    };
+    let api = Api::load().ok()?;
+    let mut decoder = unsafe {
+        let codec = (api.find)(codec_name.as_ptr());
+        if codec.is_null() {
+            return None;
+        }
+        let d = Decoder {
+            gpu: false,
+            api,
+            context: (api.alloc)(codec),
+            scaler: null_mut(),
+            frame: (api.alloc_frame)(),
+        };
+        if d.context.is_null() || d.frame.is_null() {
+            return None;
+        }
+        let mut options = null_mut();
+        let status = (api.open)(d.context, codec, &mut options);
+        (api.free_options)(&mut options);
+        if status < 0 {
+            return None;
+        }
+        d
+    };
+    decoder.submit(bytes).ok()?;
+    let (src_w, src_h, src_fmt, planes, strides) = {
+        let f = decoder.receive().ok()??;
+        (f.width, f.height, f.format, f.planes, f.strides)
+    };
+    if !(1..=8192).contains(&src_w) || !(1..=8192).contains(&src_h) {
+        return None;
+    }
+    let longest = src_w.max(src_h);
+    let (dst_w, dst_h) = if longest > 480 {
+        (
+            (src_w as i64 * 480 / longest as i64).max(1) as i32,
+            (src_h as i64 * 480 / longest as i64).max(1) as i32,
+        )
+    } else {
+        (src_w, src_h)
+    };
+    unsafe {
+        decoder.scaler = (decoder.api.scaler)(
+            decoder.scaler,
+            src_w,
+            src_h,
+            src_fmt,
+            dst_w,
+            dst_h,
+            26, /* AV_PIX_FMT_RGBA */
+            2,  /* SWS_BILINEAR */
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        if decoder.scaler.is_null() {
+            return None;
+        }
+        let out_len = (dst_w as usize) * (dst_h as usize) * 4;
+        let mut pixels = vec![0u8; out_len + 64];
+        let dst_planes = [pixels.as_mut_ptr(), null_mut(), null_mut(), null_mut()];
+        let dst_strides = [dst_w * 4, 0, 0, 0];
+        if (decoder.api.scale)(
+            decoder.scaler,
+            planes.as_ptr(),
+            strides.as_ptr(),
+            0,
+            src_h,
+            dst_planes.as_ptr(),
+            dst_strides.as_ptr(),
+        ) != dst_h
+        {
+            return None;
+        }
+        pixels.truncate(out_len);
+        Some((pixels, dst_w as u32, dst_h as u32))
+    }
+}
+
 #[test]
 #[ignore = "FFmpeg shared libraries"]
 fn display_ready_rgba_and_opus() {

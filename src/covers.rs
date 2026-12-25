@@ -247,7 +247,135 @@ fn decode(bytes: &[u8]) -> Option<Pixels> {
         Some(Pixels(data, w, h))
     }
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn decode(bytes: &[u8]) -> Option<Pixels> {
+    use std::{ffi::c_void, ptr::null};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFDataCreate(alloc: *const c_void, bytes: *const u8, length: isize) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+    #[link(name = "ImageIO", kind = "framework")]
+    extern "C" {
+        fn CGImageSourceCreateWithData(
+            data: *const c_void,
+            options: *const c_void,
+        ) -> *const c_void;
+        fn CGImageSourceCreateImageAtIndex(
+            isrc: *const c_void,
+            index: usize,
+            options: *const c_void,
+        ) -> *const c_void;
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGImageGetWidth(image: *const c_void) -> usize;
+        fn CGImageGetHeight(image: *const c_void) -> usize;
+        fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+        fn CGColorSpaceRelease(space: *const c_void);
+        fn CGBitmapContextCreate(
+            data: *mut c_void,
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bytes_per_row: usize,
+            space: *const c_void,
+            bitmap_info: u32,
+        ) -> *mut c_void;
+        fn CGContextSetInterpolationQuality(ctx: *mut c_void, quality: i32);
+        fn CGContextDrawImage(ctx: *mut c_void, rect: CGRect, image: *const c_void);
+        fn CGContextRelease(ctx: *mut c_void);
+    }
+
+    if bytes.len() < 8 || bytes.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    unsafe {
+        let cf_data = CFDataCreate(null(), bytes.as_ptr(), bytes.len() as isize);
+        if cf_data.is_null() {
+            return None;
+        }
+        let src = CGImageSourceCreateWithData(cf_data, null());
+        if src.is_null() {
+            CFRelease(cf_data);
+            return None;
+        }
+        let cg_img = CGImageSourceCreateImageAtIndex(src, 0, null());
+        if cg_img.is_null() {
+            CFRelease(src);
+            CFRelease(cf_data);
+            return None;
+        }
+        let (src_w, src_h) = (CGImageGetWidth(cg_img), CGImageGetHeight(cg_img));
+        if !(1..=8192).contains(&src_w) || !(1..=8192).contains(&src_h) {
+            CFRelease(cg_img);
+            CFRelease(src);
+            CFRelease(cf_data);
+            return None;
+        }
+        let longest = src_w.max(src_h);
+        let (w, h) = if longest > 480 {
+            (
+                (src_w * 480 / longest).max(1),
+                (src_h * 480 / longest).max(1),
+            )
+        } else {
+            (src_w, src_h)
+        };
+        let mut data = vec![0u8; w * h * 4];
+        let space = CGColorSpaceCreateDeviceRGB();
+        let ctx = if space.is_null() {
+            std::ptr::null_mut()
+        } else {
+            // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12) => RGBA8888
+            CGBitmapContextCreate(data.as_mut_ptr().cast(), w, h, 8, w * 4, space, 0x4001)
+        };
+        let ok = !ctx.is_null();
+        if ok {
+            CGContextSetInterpolationQuality(ctx, 3 /* kCGInterpolationHigh */);
+            CGContextDrawImage(
+                ctx,
+                CGRect {
+                    origin: CGPoint { x: 0.0, y: 0.0 },
+                    size: CGSize {
+                        width: w as f64,
+                        height: h as f64,
+                    },
+                },
+                cg_img,
+            );
+            CGContextRelease(ctx);
+        }
+        if !space.is_null() {
+            CGColorSpaceRelease(space);
+        }
+        CFRelease(cg_img);
+        CFRelease(src);
+        CFRelease(cf_data);
+        ok.then_some(Pixels(data, w as u32, h as u32))
+    }
+}
+#[cfg(target_os = "linux")]
 fn decode(bytes: &[u8]) -> Option<Pixels> {
     extern "C" {
         fn LoadImageFromMemory(
@@ -262,10 +390,15 @@ fn decode(bytes: &[u8]) -> Option<Pixels> {
     if bytes.len() < 8 || bytes.len() > 4 * 1024 * 1024 {
         return None;
     }
+    if let Some((data, w, h)) = crate::native::avcodec::decode_image(bytes) {
+        return Some(Pixels(data, w, h));
+    }
     let ext = if bytes.starts_with(b"\x89PNG") {
         c".png"
-    } else if bytes.starts_with(b"\xff\xd8") {
-        c".jpg"
+    } else if bytes.starts_with(b"BM") {
+        c".bmp"
+    } else if bytes.starts_with(b"GIF8") {
+        c".gif"
     } else {
         return None;
     };
@@ -461,4 +594,36 @@ fn decode_cover() {
     assert_eq!((w, h, buf.len()), (480, 300, 480 * 300 * 4));
     assert!(decode(b"not an image").is_none());
     unsafe { CoUninitialize() }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn decode_cover_macos() {
+    // 24-bit bottom-up BMP: bottom half (rows 0..200) blue, top half (rows 200..400) red.
+    let (w, h) = (640usize, 400usize);
+    let mut bmp = vec![0u8; 54 + w * h * 3];
+    bmp[..2].copy_from_slice(b"BM");
+    for (pos, val) in [
+        (2, bmp.len() as u32),
+        (10, 54),
+        (14, 40),
+        (18, w as u32),
+        (22, h as u32),
+        (26, 0x180001),
+    ] {
+        bmp[pos..pos + 4].copy_from_slice(&val.to_le_bytes());
+    }
+    for y in 0..h {
+        let bgr = if y < h / 2 { [255, 0, 0] } else { [0, 0, 255] };
+        let row = 54 + y * w * 3;
+        for x in 0..w {
+            bmp[row + x * 3..row + x * 3 + 3].copy_from_slice(&bgr);
+        }
+    }
+    let Pixels(buf, dw, dh) = decode(&bmp).unwrap();
+    assert_eq!((dw, dh, buf.len()), (480, 300, 480 * 300 * 4));
+    let top = &buf[0..4];
+    let bot = &buf[(480 * 299) * 4..(480 * 299) * 4 + 4];
+    assert!(top[0] > 240 && top[1] < 10 && top[2] < 10 && top[3] == 255, "top={top:?}");
+    assert!(bot[0] < 10 && bot[1] < 10 && bot[2] > 240 && bot[3] == 255, "bot={bot:?}");
+    assert!(decode(b"not an image").is_none());
 }

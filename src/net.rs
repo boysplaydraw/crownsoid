@@ -536,6 +536,7 @@ mod unix_impl {
         body: Option<&str>,
         max_bytes: usize,
         accept_override: Option<&str>,
+        follow_https_redirects: bool,
     ) -> Result<(u16, Vec<u8>)> {
         let (name, port) = ws_proto::validate_target(host, path)?;
         let url = if port == 443 {
@@ -574,6 +575,15 @@ mod unix_impl {
             "-K".to_owned(),
             "-".to_owned(),
         ];
+        if follow_https_redirects {
+            args.extend([
+                "--location".to_owned(),
+                "--max-redirs".to_owned(),
+                "3".to_owned(),
+                "--proto-redir".to_owned(),
+                "=https".to_owned(),
+            ]);
+        }
         if let Some(data) = body {
             args.push("--request".to_owned());
             args.push("POST".to_owned());
@@ -613,7 +623,7 @@ mod unix_impl {
     }
 
     pub fn http(host: &str, path: &str, headers: &str, body: Option<&str>) -> Result<(u16, String)> {
-        let (status, raw) = curl_request(host, path, headers, body, LIMIT, None)?;
+        let (status, raw) = curl_request(host, path, headers, body, LIMIT, None, false)?;
         let text = String::from_utf8(raw).map_err(|_| NET)?;
         Ok((status, text))
     }
@@ -625,7 +635,8 @@ mod unix_impl {
             "",
             None,
             4 * 1024 * 1024,
-            Some("image/jpeg,image/png"),
+            Some("image/jpeg,image/png,image/webp,*/*;q=0.8"),
+            true,
         )?;
         if status != 200 {
             return Err(NET);
