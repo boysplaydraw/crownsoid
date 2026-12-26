@@ -56,13 +56,14 @@ extern "C" {
         out_port: *mut u16,
     ) -> i32;
     fn net_close(fd: i32);
-    fn gw_http_request(
+    fn gw_http_request_timeout(
         host: *const i8,
         path: *const i8,
         body: *const i8,
         out_buf: *mut u8,
         out_cap: i32,
         out_len: *mut i32,
+        timeout_ms: i32,
     ) -> i32;
 
     fn media_video_h264(annexb: *const u8, len: i32) -> i32;
@@ -200,7 +201,14 @@ fn open_control_ws(host_addr: &str, path: &str) -> PResult<WssConn> {
     Ok(WssConn { ws, _tcp: tcp })
 }
 
-fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&str>) -> PResult<Value> {
+fn gw_call_timeout(
+    host_addr: &str,
+    action: &str,
+    peer: &str,
+    sid: &str,
+    body: Option<&str>,
+    timeout_ms: i32,
+) -> PResult<Value> {
     let (host, _) = split_host_port(host_addr);
     let peer_q = if matches!(action, "getParams" | "getIceServers") {
         String::new()
@@ -214,13 +222,14 @@ fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&s
     let mut buf = vec![0u8; 65536];
     let mut got = 0i32;
     let code = unsafe {
-        gw_http_request(
+        gw_http_request_timeout(
             host_c.as_ptr(),
             path_c.as_ptr(),
             body_c.as_ptr(),
             buf.as_mut_ptr(),
             buf.len() as i32,
             &mut got,
+            timeout_ms,
         )
     };
     if !(200..300).contains(&code) {
@@ -234,6 +243,10 @@ fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&s
         return Ok(Value::Null);
     }
     serde_json::from_slice(&buf[..got as usize]).map_err(|_| String::from("WebRTC yanıtı okunamadı."))
+}
+
+fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&str>) -> PResult<Value> {
+    gw_call_timeout(host_addr, action, peer, sid, body, 10_000)
 }
 
 fn control_path(query: &str, w: u32, h: u32, fps: u32, kb_lang: u8) -> String {
@@ -738,6 +751,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
 
     let call_body = json!({"type": "offer", "sdp": offer_sdp}).to_string();
     let ans_val = gw_call(&t.host, "call", &peer_id, &t.id, Some(&call_body))?;
+
+    // Guarantee WS close + gateway hangup on EVERY exit path after `call`.
+    let result = (|| -> PResult<()> {
     let ans_sdp = [&ans_val, &ans_val["answer"], &ans_val["data"], &ans_val["data"]["answer"]]
         .into_iter()
         .find_map(|v| if v["type"] == "answer" { v["sdp"].as_str() } else { None })
@@ -749,7 +765,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     for c in &local_cands {
         for (mid, idx) in [("0", 0), ("1", 1)] {
             let body = json!({"candidate": c.line, "sdpMid": mid, "sdpMLineIndex": idx}).to_string();
-            let _ = gw_call(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body));
+            let _ = gw_call_timeout(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body), 2500);
         }
         check()?;
     }
@@ -757,41 +773,72 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     // ICE connectivity checks (direct STUN/host + TURN relay active together).
     note("Yayın sunucusuyla bağlantı kuruluyor…");
     let mut remote_cands = remote.candidates.clone();
-    let mut turn_permitted: Vec<u32> = Vec::new();
     let stun_user = format!("{}:{local_ufrag}", remote.ice_ufrag);
-    let inbound_user=format!("{local_ufrag}:{}",remote.ice_ufrag);
-    let mut checks=alloc::collections::VecDeque::new();
+    let inbound_user = format!("{local_ufrag}:{}", remote.ice_ufrag);
+    let mut checks = alloc::collections::VecDeque::new();
     let tie = random_u64();
     let mut peer_addr: Option<(u32, u16, bool)> = None;
     let ice_start = now();
-    let mut last_ice_poll = if remote_cands.is_empty(){ice_start.wrapping_sub(500)}else{ice_start};
+    let mut last_ws_poll = ice_start;
+    let mut last_ice_poll = if remote_cands.is_empty() { ice_start.wrapping_sub(750) } else { ice_start };
+    let mut trickle_polls = 0u8;
+    let mut last_turn_perm = ice_start.wrapping_sub(2000);
     let mut last_stun_tx = ice_start.wrapping_sub(200);
     let mut pkt = vec![0u8; 65536];
 
     while peer_addr.is_none() {
         check()?;
-        if elapsed(ice_start) > 20_000 {
+        if elapsed(ice_start) > 25_000 {
             return Err(format!("[5/5] ICE zaman aşımı. Yerel: {} • STUN: {} • TURN: {} • Uzak: {}",
                 local_cands.len(),
                 local_cands.iter().filter(|c|c.typ=="srflx").count(),
                 if turn_alloc.is_some() { 1 } else { 0 },
                 remote_cands.len()));
         }
-        if elapsed(last_ice_poll) >= 450 {
-            if let Ok(v) = gw_call(&t.host, "getIceCandidate", &peer_id, &t.id, None) {
-                rtc::add_remote_candidates(&v, &mut remote_cands, 6);
+        if elapsed(last_ws_poll) >= 100 {
+            for _ in 0..8 {
+                match conn.ws.poll_text().map_err(String::from)? {
+                    Some(_) => {}
+                    None => break,
+                }
             }
-            last_ice_poll = now();
+            last_ws_poll = now();
+        }
+        let poll_wait = if remote_cands.is_empty() {
+            Some(750u32)
+        } else {
+            match trickle_polls {
+                0 => Some(1200),
+                1 => Some(1600),
+                2 => Some(2200),
+                3 => Some(3000),
+                _ => None,
+            }
+        };
+        if let Some(wait_ms) = poll_wait {
+            if elapsed(last_ice_poll) >= wait_ms {
+                if let Ok(v) = gw_call_timeout(&t.host, "getIceCandidate", &peer_id, &t.id, None, 2500) {
+                    rtc::add_remote_candidates(&v, &mut remote_cands, 6);
+                }
+                if !remote_cands.is_empty() {
+                    trickle_polls = trickle_polls.saturating_add(1);
+                }
+                last_ice_poll = now();
+            }
         }
         if let Some(ref ta) = turn_alloc {
-            for c in &remote_cands {
-                if !turn_permitted.contains(&c.ip_be) {
-                    let mut ptx = [0u8; 12];
-                    unsafe { let _ = rtc::entropy_bytes(ptx.as_mut_ptr(), 12); }
-                    let perm = build_turn_create_permission(ptx, c.ip_be, c.port, &ta.user, &ta.realm, &ta.nonce, &ta.key);
-                    unsafe { net_udp_sendto(udp.0, ta.server_ip, ta.server_port, perm.as_ptr(), perm.len() as i32); }
-                    turn_permitted.push(c.ip_be);
+            if !remote_cands.is_empty() && elapsed(last_turn_perm) >= 2000 {
+                let mut seen_ips = Vec::new();
+                for c in &remote_cands {
+                    if !seen_ips.contains(&c.ip_be) {
+                        seen_ips.push(c.ip_be);
+                        let mut ptx = [0u8; 12];
+                        unsafe { let _ = rtc::entropy_bytes(ptx.as_mut_ptr(), 12); }
+                        let perm = build_turn_create_permission(ptx, c.ip_be, c.port, &ta.user, &ta.realm, &ta.nonce, &ta.key);
+                        unsafe { net_udp_sendto(udp.0, ta.server_ip, ta.server_port, perm.as_ptr(), perm.len() as i32); }
+                    }
                 }
+                last_turn_perm = now();
             }
         }
         if elapsed(last_stun_tx) >= 160 && !remote_cands.is_empty() {
@@ -820,8 +867,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
                         let resp = build_stun_response(st.tx_id, eff_ip, eff_port, &local_pwd);
                         send_peer_pkt(udp.0, eff_ip, eff_port, turn_alloc.as_ref(), via_turn, &resp);
                         peer_addr.get_or_insert((eff_ip, eff_port, via_turn));
-                    } else if st.msg_type == STUN_BINDING_OK && checks.contains(&st.tx_id)
-                        && remote_cands.iter().any(|c|c.ip_be==eff_ip && c.port==eff_port) {
+                    } else if st.msg_type == STUN_BINDING_OK && checks.contains(&st.tx_id) {
                         peer_addr = Some((eff_ip, eff_port, via_turn));
                         break;
                     }
@@ -844,6 +890,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     let mut out_lens = [0i32; 24];
     let mut out_count = 0i32;
     let dtls_start_t = now();
+    let mut last_dtls_ws = dtls_start_t;
     let mut dtls_done = false;
 
     // Kick off handshake (client emits ClientHello immediately).
@@ -858,8 +905,17 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
 
     while !dtls_done {
         check()?;
-        if elapsed(dtls_start_t) > 12_000 {
+        if elapsed(dtls_start_t) > 15_000 {
             return Err("DTLS bağlantısı zaman aşımına uğradı.".into());
+        }
+        if elapsed(last_dtls_ws) >= 100 {
+            for _ in 0..8 {
+                match conn.ws.poll_text().map_err(String::from)? {
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            last_dtls_ws = now();
         }
         let mut fed = false;
         for _ in 0..16 {
@@ -945,8 +1001,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     let mut last_video_seq: Option<u16> = None;
     let mut last_audio_seq: Option<u16> = None;
 
-    let result = (|| -> PResult<()> {
-        loop {
+    loop {
             if unsafe { play_stopping() } != 0 {
                 return Ok(());
             }
@@ -1242,11 +1297,11 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
         *term_sent = conn.ws.send_text(r#"{"type":"settings","action":"terminating"}"#).is_ok();
         conn.ws.send_close();
         unsafe { pause_ms(400); }
-        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
+        let _ = gw_call_timeout(&t.host, "hangup", &peer_id, &t.id, None, 3000);
     } else {
         let _ = conn.ws.send_text(r#"{"type":"stream","action":"page","is_visible":false}"#);
         conn.ws.send_close();
-        let _ = gw_call(&t.host, "hangup", &peer_id, &t.id, None);
+        let _ = gw_call_timeout(&t.host, "hangup", &peer_id, &t.id, None, 3000);
     }
     result
 }

@@ -81,6 +81,14 @@ struct Session {
     favorites:Vec<u64>,
     last:Option<Active>,
 }
+impl Session{
+    fn clear_auth(&mut self){
+        self.auth.clear();
+        self.extra.clear();
+        self.refresh.clear();
+        self.last=None;
+    }
+}
 impl Default for Session{
     fn default()->Self{
         Self{
@@ -1213,5 +1221,21 @@ mod tests {
         assert_eq!(real.subscription_status,"Aktif");
         assert_eq!(real.subscription_plan,"Ultra");
         assert_eq!(real.subscription_until,"25.01.2027");
+    }
+    #[test] fn clear_auth_preserves_preferences(){
+        let mut s=Session{
+            auth:"Bearer tok".into(),
+            extra:"ext".into(),
+            refresh:"ref".into(),
+            res:1,fps:1,mbps:25,hwdec:0,hud:2,auto_update:0,
+            kb_lang:1,deadzone:3,rumble:0,diag_log:0,ui_stick:0,
+            favorites:vec![11,22],
+            last:Some(Active{app:99,sid:"sid-99".into(),name:"Game".into()}),
+        };
+        s.clear_auth();
+        assert!(s.auth.is_empty() && s.extra.is_empty() && s.refresh.is_empty() && s.last.is_none());
+        assert_eq!((s.res,s.fps,s.mbps,s.hwdec,s.hud,s.auto_update),(1,1,25,0,2,0));
+        assert_eq!((s.kb_lang,s.deadzone,s.rumble,s.diag_log,s.ui_stick),(1,3,0,0,0));
+        assert_eq!(s.favorites,vec![11,22]);
     }
 }

@@ -149,6 +149,7 @@ struct State {
     bug_qr: Option<QrCode>,
     update_qr: Option<QrCode>,
     playing: bool,
+    launch_tick: u32,
     has_frame: bool,
     stream_ending: bool,
     stream_mode: i32,
@@ -224,6 +225,7 @@ impl Default for State {
             bug_qr: qr_url(ISSUES_QR_URL),
             update_qr: None,
             playing: false,
+            launch_tick: 0,
             has_frame: false,
             stream_ending: false,
             stream_mode: 1,
@@ -244,7 +246,8 @@ impl Default for State {
                 lines: vec![
                     String::from("• Gerçek Boosteroid abonelik planı ve geçerlilik tarihi düzeltmesi (/payments/subscriptions/active)"),
                     String::from("• macOS DMG içinde gömülü libdatachannel v0.25.0 ve FFmpeg 7.1.1 (Homebrew gerekmez)"),
-                    String::from("• Tüm platformlar v0.1.20 sürümünde hizalandı (PS4 PKG v01.23)"),
+                    String::from("• PS4 ICE zaman aşımı, erken çıkışta hangup ve çıkış temizliği düzeltildi (v01.24)"),
+                    String::from("• Tüm platformlar v0.1.20 sürümünde hizalandı (PS4 PKG v01.24)"),
                     String::from("• Hesap profili ve abonelik durumu kartı (Kare: Profili yenile)"),
                 ],
             }],
@@ -523,6 +526,7 @@ impl State {
         self.invalidate();
         self.session.last = self.active.clone();
         self.has_frame = false;
+        self.launch_tick = now();
         self.stream_ending = false;
         self.stream_menu = false;
         self.stream_menu_idx = 0;
@@ -813,7 +817,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.23)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.24)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -934,7 +938,15 @@ impl State {
                 self.saved = save(Some(&self.session));
                 self.qr = None;
                 self.code.clear();
-                if r == Request::Login { self.change(0); } else { self.queued = self.retry.take(); }
+                if r == Request::Login {
+                    self.details = None;
+                    self.pending_live = None;
+                    self.active = None;
+                    self.profile = Profile::default();
+                    self.profile_started = false;
+                    self.profile_fetching = false;
+                    self.change(0);
+                } else { self.queued = self.retry.take(); }
             }
             Request::Collections => {
                 if let Some(id) = collection(&v, self.tab) {
@@ -1172,7 +1184,8 @@ impl State {
             }
             return true;
         }
-        if !self.has_frame && !self.stream_ending && k == 1 {
+        if !self.has_frame && !self.stream_ending && k == 1 && elapsed(self.launch_tick) >= 800 {
+            self.stream_ending = true;
             unsafe { play::play_stop(0); }
             self.note("Bağlantı iptal ediliyor…");
             self.redraw = true;
@@ -1223,11 +1236,16 @@ impl State {
         if self.confirm {
             self.confirm = false;
             if k == 0 {
-                if !save(None) { self.note("Kayıt silinemedi. Oturum açık kaldı."); return true; }
-                self.session = Session::default();
-                self.saved = false;
+                let mut cleared = self.session.clone();
+                cleared.clear_auth();
+                if !save(Some(&cleared)) { self.note("Kayıt temizlenemedi. Oturum açık kaldı."); return true; }
+                self.session = cleared;
+                self.saved = true;
                 self.ids = [0; 3];
                 self.games.clear();
+                self.details = None;
+                self.pending_live = None;
+                self.sync_active = false;
                 self.active = None;
                 self.pair();
             }
@@ -1970,7 +1988,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.23)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.24)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -2003,7 +2021,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.23"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.24"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2461,7 +2479,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.23");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.24");
     }
 
     fn draw(&self) {

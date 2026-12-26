@@ -263,10 +263,13 @@ static int valid_gw_host(const char *host) {
 
 /* Thread-safe synchronous HTTPS request strictly limited to *.boosteroid.com/webrtc/api/.
  * Sends NO account Authorization, Authorization-Data, or Cookie headers. */
-int gw_http_request(const char *host, const char *path, const char *body,
-                    unsigned char *out_buf, int out_cap, int *out_len) {
+int gw_http_request_timeout(const char *host, const char *path, const char *body,
+                            unsigned char *out_buf, int out_cap, int *out_len,
+                            int timeout_ms) {
     if (http < 0 || !host || !path || !out_buf || out_cap <= 0 || !out_len) return -1;
     *out_len = 0;
+    if (timeout_ms < 1500) timeout_ms = 1500;
+    if (timeout_ms > 15000) timeout_ms = 15000;
     if (strncmp(path, "/webrtc/api/", 12) != 0 || strlen(path) > 1024) return -1;
     char clean_host[260] = {0};
     const char *colon = strchr(host, ':');
@@ -281,14 +284,15 @@ int gw_http_request(const char *host, const char *path, const char *body,
     if (ulen <= 0 || ulen >= (int)sizeof(url)) return -1;
 
     int t = -1, c = -1, r = -1, code = 0, got = 0;
+    uint32_t to_us = (uint32_t)timeout_ms * 1000u;
     size_t blen = body ? strlen(body) : 0;
     t = sceHttpCreateTemplate(http, "Crownsoid/0.2 (PS4)", ORBIS_HTTP_VERSION_1_1, 0);
     if (t < 0) goto done;
     if (sceHttpSetAutoRedirect(t, 0) < 0) goto done;
-    sceHttpSetResolveTimeOut(t, 6000000);
-    sceHttpSetConnectTimeOut(t, 8000000);
-    sceHttpSetRecvTimeOut(t, 10000000);
-    sceHttpSetSendTimeOut(t, 8000000);
+    sceHttpSetResolveTimeOut(t, to_us);
+    sceHttpSetConnectTimeOut(t, to_us);
+    sceHttpSetRecvTimeOut(t, to_us);
+    sceHttpSetSendTimeOut(t, to_us);
     c = sceHttpCreateConnectionWithURL(t, url, 0);
     if (c < 0) goto done;
     r = sceHttpCreateRequestWithURL(c, blen ? ORBIS_METHOD_POST : ORBIS_METHOD_GET, url, blen);
@@ -314,4 +318,9 @@ done:
     if (c >= 0) sceHttpDeleteConnection(c);
     if (t >= 0) sceHttpDeleteTemplate(t);
     return code;
+}
+
+int gw_http_request(const char *host, const char *path, const char *body,
+                    unsigned char *out_buf, int out_cap, int *out_len) {
+    return gw_http_request_timeout(host, path, body, out_buf, out_cap, out_len, 10000);
 }
