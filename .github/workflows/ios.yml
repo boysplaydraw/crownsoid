@@ -1,0 +1,223 @@
+name: iOS package
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub release tag (e.g. v0.1.21) to publish iOS IPA'
+        required: false
+        type: string
+permissions:
+  contents: write
+jobs:
+  build:
+    timeout-minutes: 25
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Download and verify WebRTC.xcframework M159
+        run: |
+          set -euo pipefail
+          URL="https://github.com/stasel/WebRTC/releases/download/159.0.0/WebRTC-M159.xcframework.zip"
+          EXPECTED_SHA256="34c3be7fbb40818e1f56215d58998811771692c8324d4583a1237ecc6fbaffa7"
+          ZIP="$RUNNER_TEMP/WebRTC-M159.xcframework.zip"
+          curl -fsSL --retry 3 "$URL" -o "$ZIP"
+          ACTUAL_SHA256="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
+          echo "WebRTC SHA-256: $ACTUAL_SHA256"
+          test "$ACTUAL_SHA256" = "$EXPECTED_SHA256"
+          rm -rf ios/Frameworks
+          mkdir -p ios/Frameworks
+          unzip -q "$ZIP" -d ios/Frameworks
+          test -d ios/Frameworks/WebRTC.xcframework
+          ls -la ios/Frameworks/WebRTC.xcframework
+
+      - name: Generate iOS AppIcon asset catalog
+        run: |
+          set -euo pipefail
+          ASSETS="ios/Crownsoid/Assets.xcassets"
+          ICONSET="$ASSETS/AppIcon.appiconset"
+          rm -rf "$ASSETS"
+          mkdir -p "$ICONSET"
+          cat > "$ASSETS/Contents.json" <<'JSON'
+          { "info": { "author": "xcode", "version": 1 } }
+          JSON
+          cat > "$RUNNER_TEMP/make_ios_icon.swift" <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          import ImageIO
+          import UniformTypeIdentifiers
+
+          let size = 1024
+          let cs = CGColorSpaceCreateDeviceRGB()
+          let ctx = CGContext(
+              data: nil,
+              width: size,
+              height: size,
+              bitsPerComponent: 8,
+              bytesPerRow: size * 4,
+              space: cs,
+              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+          )!
+
+          ctx.translateBy(x: 0, y: CGFloat(size))
+          ctx.scaleBy(x: 4.0, y: -4.0)
+
+          ctx.setFillColor(red: 8/255, green: 13/255, blue: 20/255, alpha: 1.0)
+          ctx.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+
+          ctx.setFillColor(red: 101/255, green: 239/255, blue: 209/255, alpha: 1.0)
+          let crown = CGMutablePath()
+          crown.move(to: CGPoint(x: 56, y: 86))
+          crown.addLine(to: CGPoint(x: 100, y: 116))
+          crown.addLine(to: CGPoint(x: 128, y: 66))
+          crown.addLine(to: CGPoint(x: 156, y: 116))
+          crown.addLine(to: CGPoint(x: 200, y: 86))
+          crown.addLine(to: CGPoint(x: 182, y: 158))
+          crown.addLine(to: CGPoint(x: 74, y: 158))
+          crown.closeSubpath()
+          ctx.addPath(crown)
+          ctx.fillPath()
+
+          let bar = CGPath(roundedRect: CGRect(x: 75, y: 169, width: 106, height: 14),
+                           cornerWidth: 7, cornerHeight: 7, transform: nil)
+          ctx.addPath(bar)
+          ctx.fillPath()
+
+          let img = ctx.makeImage()!
+          let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
+          let dest = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil)!
+          CGImageDestinationAddImage(dest, img, nil)
+          guard CGImageDestinationFinalize(dest) else {
+              fputs("Failed to write iOS icon\n", stderr)
+              exit(1)
+          }
+          SWIFT
+          swift "$RUNNER_TEMP/make_ios_icon.swift" "$ICONSET/icon_1024.png"
+          cat > "$ICONSET/Contents.json" <<'JSON'
+          {
+            "images": [
+              {
+                "filename": "icon_1024.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          JSON
+          ls -lh "$ICONSET/icon_1024.png"
+
+      - name: Sync version and generate Xcode project
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import re,pathlib; print(re.search(r"^version = \"([0-9.]+)\"", pathlib.Path("Cargo.toml").read_text(), re.M)[1])')
+          BUILD_NUM=$(git rev-list --count HEAD)
+          python3 - "$VERSION" "$BUILD_NUM" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path("ios/project.yml")
+          txt = p.read_text(encoding="utf-8")
+          txt = re.sub(r'MARKETING_VERSION: "[^"]+"', f'MARKETING_VERSION: "{sys.argv[1]}"', txt)
+          txt = re.sub(r'CURRENT_PROJECT_VERSION: "[^"]+"', f'CURRENT_PROJECT_VERSION: "{sys.argv[2]}"', txt)
+          p.write_text(txt, encoding="utf-8")
+          PY
+          xcodegen generate --spec ios/project.yml
+          test -d ios/Crownsoid.xcodeproj
+
+      - name: Run iOS unit tests on Simulator
+        run: |
+          set -euo pipefail
+          SIM_ID=$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      raise SystemExit(0)
+          raise SystemExit("No available iPhone simulator found")
+          PY
+          )
+          echo "Using Simulator UDID: $SIM_ID"
+          xcodebuild test \
+            -project ios/Crownsoid.xcodeproj \
+            -scheme Crownsoid \
+            -destination "id=$SIM_ID" \
+            -derivedDataPath "$RUNNER_TEMP/SimDerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build unsigned arm64 iOS IPA
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project ios/Crownsoid.xcodeproj \
+            -scheme Crownsoid \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Crownsoid.app"
+          test -d "$APP"
+          test -x "$APP/Crownsoid"
+          test -f "$APP/Frameworks/WebRTC.framework/WebRTC"
+          echo "--- Binary architectures ---"
+          lipo -archs "$APP/Crownsoid"
+          lipo -archs "$APP/Frameworks/WebRTC.framework/WebRTC"
+          test "$(lipo -archs "$APP/Crownsoid")" = "arm64"
+
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE" target/ios
+          mkdir -p "$STAGE/Payload" target/ios
+          cp -R "$APP" "$STAGE/Payload/Crownsoid.app"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/target/ios/Crownsoid-ios.ipa" Payload)
+          unzip -t target/ios/Crownsoid-ios.ipa >/dev/null
+          ls -lh target/ios/Crownsoid-ios.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crownsoid-ios
+          path: target/ios/Crownsoid-ios.ipa
+          if-no-files-found: error
+
+  release:
+    needs: [build]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Crownsoid-ios
+          path: release-assets
+      - name: Publish iOS IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          ls -la release-assets
+          (cd release-assets && sha256sum Crownsoid-ios.ipa > SHA256SUMS-ios.txt)
+          cat release-assets/SHA256SUMS-ios.txt
+          if gh release view "$RELEASE_TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber -R "$REPO"
+          else
+            gh release create "$RELEASE_TAG" release-assets/* -R "$REPO" \
+              --target "${{ github.ref_name }}" \
+              --title "Crownsoid $RELEASE_TAG" \
+              --notes "Crownsoid $RELEASE_TAG iOS unsigned IPA (WebRTC M159)."
+          fi

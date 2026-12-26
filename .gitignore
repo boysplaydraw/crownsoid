@@ -20,3 +20,6 @@ Crownsoid-Setup-*.exe
 *.mp4
 Screenshot_20261221_*_OpenNOW.png
 *.heic
+ios/Frameworks/
+ios/Crownsoid.xcodeproj/
+ios/DerivedData/

@@ -73,3 +73,18 @@ class PackageTests(unittest.TestCase):
         for host in ("22.04", "24.04", "26.04"):
             self.assertIn(f"ubuntu-{host}-arm", checks)
         self.assertIn(pkg.RAYLIB, checks)
+
+    def test_ldd_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            lib_dir = work/"stage/usr/lib/crownsoid"
+            lib_dir.mkdir(parents=True)
+            sibling = lib_dir.resolve()/"libswresample.so.5"
+            good = f"\tlibswresample.so.5 => {sibling} (0x0)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x0)\n"
+            pkg.check_ldd(good, lib_dir, work)
+            bad_local = f"\tlibfoo.so.1 => {work.resolve()}/local/lib/libfoo.so.1 (0x0)\n"
+            with self.assertRaises(ValueError):
+                pkg.check_ldd(bad_local, lib_dir, work)
+            bad_missing = "\tlibbar.so.1 => not found\n"
+            with self.assertRaises(ValueError):
+                pkg.check_ldd(bad_missing, lib_dir, work)

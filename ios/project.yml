@@ -1,0 +1,78 @@
+name: Crownsoid
+options:
+  bundleIdPrefix: dev.crownsoid
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    SUPPORTS_MACCATALYST: "NO"
+
+targets:
+  Crownsoid:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: Crownsoid
+    info:
+      path: Crownsoid/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.crownsoid.Crownsoid
+        PRODUCT_NAME: Crownsoid
+        MARKETING_VERSION: "0.1.21"
+        CURRENT_PROJECT_VERSION: "21"
+        INFOPLIST_FILE: Crownsoid/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        ENABLE_BITCODE: "NO"
+        ONLY_ACTIVE_ARCH: "NO"
+        CODE_SIGN_STYLE: Automatic
+        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-ObjC"
+    dependencies:
+      - framework: Frameworks/WebRTC.xcframework
+        embed: true
+        codeSign: false
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreHaptics.framework
+      - sdk: CoreImage.framework
+      - sdk: CoreMedia.framework
+      - sdk: GameController.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: SafariServices.framework
+      - sdk: Security.framework
+      - sdk: UIKit.framework
+      - sdk: VideoToolbox.framework
+    scheme:
+      testTargets:
+        - CrownsoidTests
+
+  CrownsoidTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: CrownsoidTests
+    dependencies:
+      - target: Crownsoid
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.crownsoid.CrownsoidTests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Crownsoid.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Crownsoid"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        ENABLE_BITCODE: "NO"

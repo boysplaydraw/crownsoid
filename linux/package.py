@@ -157,13 +157,26 @@ def build_media(work, deps, arch):
     return extra_libs, extra_licenses
 
 
+def check_ldd(ldd_out, lib_dir, forbidden_root):
+    allowed = str(Path(lib_dir).resolve())
+    forbidden = str(Path(forbidden_root).resolve())
+    for line in ldd_out.splitlines():
+        if "not found" in line:
+            raise ValueError(f"Unresolved library reference:\n{ldd_out}")
+        match = re.search(r"=>\s+(\S+)", line)
+        if not match:
+            continue
+        target = match.group(1)
+        if target.startswith(forbidden) and not target.startswith(allowed + os.sep) and target != allowed:
+            raise ValueError(f"Non-portable build-directory reference ({target}):\n{ldd_out}")
+
+
 def audit_staged_libs(lib_dir, arch, forbidden_root):
     for so in sorted(lib_dir.glob("*.so*")):
         check_elf(so, arch)
         check_glibc(run("readelf", "--version-info", so, capture=True))
         ldd_out = run("ldd", so, capture=True)
-        if "not found" in ldd_out or str(forbidden_root) in ldd_out:
-            raise ValueError(f"Unresolved or non-portable library reference in {so}:\n{ldd_out}")
+        check_ldd(ldd_out, lib_dir, forbidden_root)
 
 
 def build(work, arch):
