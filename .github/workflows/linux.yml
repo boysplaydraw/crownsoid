@@ -22,7 +22,8 @@ jobs:
       - name: Install build tools and display libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential binutils cmake git curl libsecret-tools patchelf pkg-config rpm desktop-file-utils squashfs-tools file xvfb xauth libgl1-mesa-dri libasound2-dev libx11-dev libxrandr-dev libxi-dev libgl-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols
+          sudo apt-get install -y build-essential binutils cmake git curl libsecret-tools libssl-dev zlib1g-dev meson ninja-build patchelf pkg-config rpm desktop-file-utils squashfs-tools file xvfb xauth libgl1-mesa-dri libasound2-dev libx11-dev libxrandr-dev libxi-dev libgl-dev libglu1-mesa-dev libxcursor-dev libxinerama-dev libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then sudo apt-get install -y nasm; fi
           rustup default stable
       - run: python3 -m unittest discover -s linux
       - name: Build and check the native packages

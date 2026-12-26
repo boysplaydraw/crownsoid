@@ -225,6 +225,8 @@ impl Api {
             ];
             #[cfg(target_os = "linux")]
             let names: &[&str] = &[
+                "libdatachannel.so.0.25",
+                "libdatachannel.so.0",
                 "libdatachannel.so",
                 "libdatachannel.so.0.22",
                 "libdatachannel.so.0.21",

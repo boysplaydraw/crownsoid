@@ -14,7 +14,7 @@ mod ui;
 mod update;
 use gfx::*;
 use std::{fs, path::PathBuf};
-const VERSION: &str = "0.1.19";
+const VERSION: &str = match option_env!("CARGO_PKG_VERSION") { Some(v) => v, None => "0.1.20" };
 const MINT: u32 = 0x65efd1;
 const WHITE: u32 = 0xf2f6ff;
 const DIM: u32 = 0x9ab0c9;
@@ -506,7 +506,15 @@ impl App {
                 self.msg.clear();
             }
             Action::InstallUpdate => {
-                if !self.updater.install() {
+                if matches!(self.updater.state, update::UpdateState::RestartRequired(_))
+                    && update::is_appimage()
+                {
+                    if self.updater.restart_appimage() {
+                        self.quit = true;
+                    } else {
+                        self.msg = "Güncellenmiş AppImage başlatılamadı.".into();
+                    }
+                } else if !self.updater.install() {
                     self.msg = "Sürüm sayfası tarayıcıda açıldı.".into();
                 }
             }
@@ -828,9 +836,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                 if let Some(_details) = &a.account.details {
                     push(
                         292.,
-                        545.,
+                        528.,
                         170.,
-                        50.,
+                        48.,
                         "Listeye dön".into(),
                         Action::Back,
                         false,
@@ -838,9 +846,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                     if _details.game.id.is_some() {
                         push(
                             478.,
-                            545.,
+                            528.,
                             216.,
-                            50.,
+                            48.,
                             if a.launch.is_some() {
                                 "Hazırlanıyor..."
                             } else if a.account.last_game == _details.game.id {
@@ -854,9 +862,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                         );
                         push(
                             710.,
-                            545.,
+                            528.,
                             228.,
-                            50.,
+                            48.,
                             if a.probe.as_ref().is_some_and(|p| p.pending()) {
                                 "Kontrol ediliyor..."
                             } else {
@@ -871,9 +879,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                         let fav = a.favorites.contains(&id);
                         push(
                             950.,
-                            545.,
+                            528.,
                             128.,
-                            50.,
+                            48.,
                             if fav { "★ Favoride" } else { "☆ Favori" }.into(),
                             Action::ToggleFavorite(id),
                             fav,
@@ -939,9 +947,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                 );
                 push(
                     292.,
-                    570.,
+                    564.,
                     200.,
-                    46.,
+                    44.,
                     if view.loading {
                         "Eşitleniyor..."
                     } else {
@@ -954,18 +962,18 @@ fn layout(a: &mut App) -> Vec<Button> {
                 if len > CLOUD_ROWS {
                     push(
                         814.,
-                        570.,
+                        564.,
                         125.,
-                        46.,
+                        44.,
                         "Önceki".into(),
                         Action::Scroll(-(CLOUD_ROWS as isize)),
                         false,
                     );
                     push(
                         953.,
-                        570.,
+                        564.,
                         125.,
-                        46.,
+                        44.,
                         "Sonraki".into(),
                         Action::Scroll(CLOUD_ROWS as isize),
                         false,
@@ -974,9 +982,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                 if view.error.is_some() {
                     push(
                         519.,
-                        570.,
+                        564.,
                         176.,
-                        46.,
+                        44.,
                         "Hesap".into(),
                         Action::Page(ACCOUNT),
                         false,
@@ -1202,10 +1210,14 @@ fn layout(a: &mut App) -> Vec<Button> {
                     if a.updater.available().is_some() {
                         push(
                             312.,
-                            414.,
+                            394.,
                             236.,
-                            46.,
-                            if cfg!(windows) || update::is_appimage() {
+                            44.,
+                            if matches!(a.updater.state, update::UpdateState::RestartRequired(_))
+                                && update::is_appimage()
+                            {
+                                "Yeniden başlat"
+                            } else if cfg!(windows) || update::is_appimage() {
                                 "İndir ve kur"
                             } else {
                                 "Sürümü indir"
@@ -1216,18 +1228,18 @@ fn layout(a: &mut App) -> Vec<Button> {
                         );
                         push(
                             562.,
-                            414.,
+                            394.,
                             236.,
-                            46.,
+                            44.,
                             "Güncellemeleri denetle".into(),
                             Action::CheckUpdate,
                             false,
                         );
                         push(
                             812.,
-                            414.,
+                            394.,
                             236.,
-                            46.,
+                            44.,
                             "Sürüm sayfası".into(),
                             Action::OpenUrl(UrlTarget::UpdateRelease),
                             false,
@@ -1235,9 +1247,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                     } else {
                         push(
                             312.,
-                            414.,
+                            394.,
                             280.,
-                            46.,
+                            44.,
                             if matches!(a.updater.state, update::UpdateState::Checking) {
                                 "Denetleniyor..."
                             } else {
@@ -1249,9 +1261,9 @@ fn layout(a: &mut App) -> Vec<Button> {
                         );
                         push(
                             606.,
-                            414.,
+                            394.,
                             220.,
-                            46.,
+                            44.,
                             "Sürüm sayfası".into(),
                             Action::OpenUrl(UrlTarget::Releases),
                             false,
@@ -1259,27 +1271,27 @@ fn layout(a: &mut App) -> Vec<Button> {
                     }
                     push(
                         292.,
-                        498.,
+                        460.,
                         250.,
-                        48.,
+                        42.,
                         "GitHub Deposu".into(),
                         Action::OpenUrl(UrlTarget::Repo),
                         false,
                     );
                     push(
                         555.,
-                        498.,
+                        460.,
                         250.,
-                        48.,
+                        42.,
                         "Sürümler (Releases)".into(),
                         Action::OpenUrl(UrlTarget::Releases),
                         false,
                     );
                     push(
                         818.,
-                        498.,
+                        460.,
                         250.,
-                        48.,
+                        42.,
                         "Lisans (MIT)".into(),
                         Action::OpenUrl(UrlTarget::License),
                         false,
@@ -1526,12 +1538,19 @@ fn paint_library(a: &App, t: &ui::Theme) {
         }
     }
     if let Some(err) = account.error {
-        label(font, err, 292., 504., 17., 0xffce6c);
-        if let Some(detail) = &account.detail {
-            label(font, detail, 292., 529., 16., DIM);
+        label(font, &ui::fit(font, err, 16.5, 780.), 292., 506., 16.5, 0xffce6c);
+        if a.account.storage_error.is_none() {
+            if let Some(detail) = &account.detail {
+                label(font, &ui::fit(font, detail, 15.5, 780.), 292., 532., 15.5, DIM);
+            }
         }
+    } else if !a.msg.is_empty() {
+        label(font, &ui::fit(font, &a.msg, 16., 780.), 292., 506., 16., MINT);
     } else if !indices.is_empty() {
-        label(font, "Ayrıntılar için bir oyun seç.", 292., 514., 17., DIM);
+        label(font, "Ayrıntılar için bir oyun seç.", 292., 508., 16.5, DIM);
+    }
+    if let Some(error) = a.account.storage_error {
+        label(font, &ui::fit(font, error, 15.5, 780.), 292., 532., 15.5, 0xffc986);
     }
     if indices.len() > CLOUD_ROWS {
         let page = format!(
@@ -1542,8 +1561,8 @@ fn paint_library(a: &App, t: &ui::Theme) {
         );
         let pw = width(t.bold, &page, 16.) + 24.;
         let px = 800. - pw;
-        ui::bordered(Rect(px, 575., pw, 36.), 8., CARD, 0x223044, 1.);
-        label(t.bold, &page, px + 12., 584., 16., WHITE);
+        ui::bordered(Rect(px, 568., pw, 36.), 8., CARD, 0x223044, 1.);
+        label(t.bold, &page, px + 12., 577., 16., WHITE);
     }
 }
 fn control_hint(connected: bool) -> [&'static str; 3] {
@@ -1599,7 +1618,7 @@ fn main() -> std::io::Result<()> {
         SetExitKey(0);
         let bytes = include_bytes!("../assets/font.ttf");
         let mut points: Vec<i32> = (32..127)
-            .chain("çğıöşüÇĞİÖŞÜ×’•›—…©→▾✓★☆".chars().map(|c| c as i32))
+            .chain("çğıöşüÇĞİÖŞÜ×’•›—…©→▾✓★☆™®°²³–‘“”éèêëáàâäíìîïóòôöúùûüñÉÁÓÚ".chars().map(|c| c as i32))
             .collect();
         let regular = LoadFontFromMemory(
             c".ttf".as_ptr(),

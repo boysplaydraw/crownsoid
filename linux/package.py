@@ -47,9 +47,14 @@ def copy(src, dst, executable=False):
     dst.chmod(0o755 if executable else 0o644)
 
 
-def install_files(prefix, binary, lib):
+MEDIA_LICENSES = ("libdatachannel-LICENSE", "ffmpeg-LGPLv2.1", "dav1d-LICENSE")
+
+
+def install_files(prefix, binary, lib, extra_libs=(), extra_licenses=()):
     copy(binary, prefix/"bin/crownsoid", True)
     copy(lib, prefix/"lib/crownsoid"/lib.name, True)
+    for extra in extra_libs:
+        copy(extra, prefix/"lib/crownsoid"/extra.name, True)
     for ext, folder in [("desktop", "applications"), ("svg", "icons/hicolor/scalable/apps"),
                         ("metainfo.xml", "metainfo")]:
         name = f"{APP}.{ext}"
@@ -60,6 +65,105 @@ def install_files(prefix, binary, lib):
         if name == "OPENSTROID-LICENSE.txt" and not (ROOT/name).is_file():
             continue
         copy(ROOT/name, licenses/Path(name).name)
+    for src, dst_name in extra_licenses:
+        copy(src, licenses/dst_name)
+
+
+def needed_libs(file):
+    out = run("readelf", "-d", file, capture=True)
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out)
+
+
+def build_media(work, deps, arch):
+    nproc = max(1, os.cpu_count() or 2)
+    rtc_src, rtc_build = work/"libdatachannel", work/"build-rtc"
+    run("git", "clone", "-q", "--depth=1", "--branch=v0.25.0",
+        "--recurse-submodules", "--shallow-submodules",
+        "https://github.com/paullouisageneau/libdatachannel.git", rtc_src)
+    run("cmake", "-S", rtc_src, "-B", rtc_build, "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_SHARED_LIBS=ON", "-DNO_MEDIA=OFF", "-DNO_WEBSOCKET=ON",
+        "-DNO_EXAMPLES=ON", "-DNO_TESTS=ON",
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+        "-DCMAKE_INSTALL_LIBDIR=lib", f"-DCMAKE_INSTALL_PREFIX={deps}")
+    run("cmake", "--build", rtc_build, "--parallel", str(nproc))
+    run("cmake", "--install", rtc_build)
+
+    dav1d_src, dav1d_build = work/"dav1d", work/"build-dav1d"
+    run("git", "clone", "-q", "--depth=1", "--branch=1.5.1",
+        "https://github.com/videolan/dav1d.git", dav1d_src)
+    run("meson", "setup", dav1d_build, dav1d_src,
+        "--default-library=static", "-Db_staticpic=true",
+        "--buildtype=release", f"--prefix={deps}", "--libdir=lib",
+        "-Denable_tools=false", "-Denable_tests=false", "-Denable_examples=false")
+    run("ninja", "-C", dav1d_build)
+    run("ninja", "-C", dav1d_build, "install")
+
+    ff_src, ff_build = work/"ffmpeg", work/"build-ffmpeg"
+    run("git", "clone", "-q", "--depth=1", "--branch=n7.1.1",
+        "https://github.com/FFmpeg/FFmpeg.git", ff_src)
+    ff_build.mkdir()
+    ff_env = dict(os.environ, PKG_CONFIG_PATH=str(deps/"lib/pkgconfig"))
+    run(ff_src/"configure", f"--prefix={deps}",
+        "--enable-shared", "--disable-static", "--disable-programs",
+        "--disable-doc", "--disable-network", "--disable-debug",
+        "--disable-autodetect", "--disable-avdevice", "--disable-avformat",
+        "--disable-avfilter", "--disable-postproc",
+        "--enable-avutil", "--enable-swresample", "--enable-avcodec",
+        "--enable-swscale", "--enable-zlib", "--disable-everything",
+        "--enable-decoder=h264,hevc,opus,libdav1d,mjpeg,webp,png,bmp,gif",
+        "--enable-libdav1d", "--pkg-config-flags=--static",
+        cwd=ff_build, env=ff_env)
+    run("make", f"-j{nproc}", cwd=ff_build, env=ff_env)
+    run("make", "install", cwd=ff_build, env=ff_env)
+
+    rtc_soname = run("patchelf", "--print-soname", deps/"lib/libdatachannel.so", capture=True).strip()
+    if not re.fullmatch(r"libdatachannel\.so\.[0-9.]+", rtc_soname):
+        raise ValueError(f"Unexpected libdatachannel soname {rtc_soname}")
+
+    stage_libs = work/"media-libs"
+    stage_libs.mkdir()
+    roots = [rtc_soname, "libavutil.so.59", "libswresample.so.5", "libavcodec.so.61", "libswscale.so.8"]
+    copied = {}
+    queue = list(roots)
+    while queue:
+        name = queue.pop(0)
+        if name in copied:
+            continue
+        candidate = deps/"lib"/name
+        if not candidate.exists():
+            matches = list(rtc_build.rglob(name))
+            if matches:
+                candidate = matches[0]
+            else:
+                continue
+        real = candidate.resolve()
+        dst = stage_libs/name
+        copy(real, dst, True)
+        copied[name] = dst
+        for dep in needed_libs(dst):
+            if dep not in copied and ((deps/"lib"/dep).exists() or any(rtc_build.rglob(dep))):
+                queue.append(dep)
+
+    for required in roots:
+        if required not in copied:
+            raise ValueError(f"Missing required bundled library {required}")
+
+    extra_libs = list(copied.values())
+    extra_licenses = [
+        (rtc_src/"LICENSE", "libdatachannel-LICENSE"),
+        (ff_src/"COPYING.LGPLv2.1", "ffmpeg-LGPLv2.1"),
+        (dav1d_src/"COPYING", "dav1d-LICENSE"),
+    ]
+    return extra_libs, extra_licenses
+
+
+def audit_staged_libs(lib_dir, arch, forbidden_root):
+    for so in sorted(lib_dir.glob("*.so*")):
+        check_elf(so, arch)
+        check_glibc(run("readelf", "--version-info", so, capture=True))
+        ldd_out = run("ldd", so, capture=True)
+        if "not found" in ldd_out or str(forbidden_root) in ldd_out:
+            raise ValueError(f"Unresolved or non-portable library reference in {so}:\n{ldd_out}")
 
 
 def build(work, arch):
@@ -74,6 +178,7 @@ def build(work, arch):
         "-DCMAKE_INSTALL_LIBDIR=lib", f"-DCMAKE_INSTALL_PREFIX={deps}")
     run("cmake", "--build", build_dir, "--parallel", "3")
     run("cmake", "--install", build_dir)
+    extra_libs, extra_licenses = build_media(work, deps, arch)
     env = dict(os.environ, CARGO_TARGET_DIR=str(work/"cargo"),
                CARGO_ENCODED_RUSTFLAGS=f"-Lnative={deps}/lib", LD_LIBRARY_PATH=str(deps/"lib"))
     run("cargo", "test", "--frozen", env=env)
@@ -83,13 +188,23 @@ def build(work, arch):
     if not re.fullmatch(r"libraylib\.so\.[0-9.]+", soname):
         raise ValueError(f"Unexpected soname {soname}")
     library = deps/"lib"/soname
-    for artifact in (binary, library):
-        check_elf(artifact, arch)
-        check_glibc(run("readelf", "--version-info", artifact, capture=True))
+    check_elf(binary, arch)
+    check_glibc(run("readelf", "--version-info", binary, capture=True))
     run("patchelf", "--set-rpath", "$ORIGIN/../lib/crownsoid", binary)
     prefix = work/"stage/usr"
-    install_files(prefix, binary, library)
+    install_files(prefix, binary, library, extra_libs, extra_licenses)
+    for so in (prefix/"lib/crownsoid").glob("*.so*"):
+        run("patchelf", "--set-rpath", "$ORIGIN", so)
+    audit_staged_libs(prefix/"lib/crownsoid", arch, work)
     run("desktop-file-validate", prefix/f"share/applications/{APP}.desktop")
+    live_env = dict(os.environ, CARGO_TARGET_DIR=str(work/"cargo"),
+                    CARGO_ENCODED_RUSTFLAGS=f"-Lnative={deps}/lib",
+                    LD_LIBRARY_PATH=str(prefix/"lib/crownsoid"))
+    run("cargo", "test", "--frozen", "--", "--ignored", "--exact",
+        "native::native_offers",
+        "native::avcodec::software_decoders",
+        "native::avcodec::display_ready_rgba_and_opus",
+        env=live_env)
     smoke(prefix/"bin/crownsoid", work/"window")
     return prefix
 
@@ -145,7 +260,7 @@ def deb(work, prefix, arch, dest):
     (root/"DEBIAN/control").write_text(
         f"Package: crownsoid\nVersion: {VERSION}\nArchitecture: {ARCHES[arch][1]}\n"
         "Maintainer: Crownsoid contributors\nSection: games\nPriority: optional\n"
-        "Depends: libc6 (>= 2.35), curl, libgl1, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libxkbcommon0, libwayland-client0\n"
+        "Depends: libc6 (>= 2.35), curl, libgl1, libx11-6, libxrandr2, libxi6, libxcursor1, libxinerama1, libxkbcommon0, libwayland-client0, libssl3 | libssl3t64, zlib1g\n"
         "Recommends: libsecret-tools\nDescription: Native Boosteroid library client\n")
     run("dpkg-deb", "--root-owner-group", "--build", root, dest)
     if run("dpkg-deb", "-f", dest, "Architecture", capture=True).strip() != ARCHES[arch][1]:
@@ -192,8 +307,12 @@ cp -a "%{_sourcedir}/usr" "%{buildroot}/"
 def save_flatpak_inputs(prefix, folder):
     # The later Flatpak job reuses the binaries compiled against glibc 2.35.
     copy(prefix/"bin/crownsoid", folder/"crownsoid", True)
-    library, = (prefix/"lib/crownsoid").glob("libraylib.so.*")
-    copy(library, folder/library.name, True)
+    for so in sorted((prefix/"lib/crownsoid").glob("*.so*")):
+        copy(so, folder/so.name, True)
+    for lic in MEDIA_LICENSES:
+        src = prefix/"share/licenses/crownsoid"/lic
+        if src.is_file():
+            copy(src, folder/"licenses"/lic)
     for tool, package in (("curl", "curl"), ("secret-tool", "libsecret-tools")):
         copy(Path("/usr/bin")/tool, folder/tool, True)
         copy(Path("/usr/share/doc")/package/"copyright", folder/(tool+".copyright"))
@@ -202,7 +321,13 @@ def save_flatpak_inputs(prefix, folder):
 def flatpak(work, folder, arch, dest):
     binary = folder/"crownsoid"
     library, = folder.glob("libraylib.so.*")
-    for file in binary, library:
+    extra_libs = sorted(p for p in folder.glob("*.so*") if p != library)
+    extra_licenses = [
+        (folder/"licenses"/lic, lic)
+        for lic in MEDIA_LICENSES
+        if (folder/"licenses"/lic).is_file()
+    ]
+    for file in (binary, library, *extra_libs):
         check_elf(file, arch)
         check_glibc(run("readelf", "--version-info", file, capture=True))
     if run("flatpak", "--default-arch", capture=True).strip() != arch:
@@ -211,7 +336,7 @@ def flatpak(work, folder, arch, dest):
     run("flatpak", "build-init", f"--arch={arch}", target, APP,
         "org.freedesktop.Sdk", "org.freedesktop.Platform", RUNTIME)
     prefix = target/"files"
-    install_files(prefix, binary, library)
+    install_files(prefix, binary, library, extra_libs, extra_licenses)
     for tool in ("curl", "secret-tool"):
         available = run("flatpak", "build", "--runtime", target, "sh", "-c",
                         f"if test -x /usr/bin/{tool}; then echo yes; fi", capture=True)

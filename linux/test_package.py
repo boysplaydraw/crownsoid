@@ -36,13 +36,25 @@ class PackageTests(unittest.TestCase):
             root = Path(tmp)
             library = root/"libraylib.so.550"
             library.write_bytes(b"fixture")
+            extra_so = root/"libdatachannel.so.0.25"
+            extra_so.write_bytes(b"rtc")
+            extra_lic = root/"rtc-LICENSE"
+            extra_lic.write_text("MPL-2.0", encoding="utf-8")
             prefix = root/"usr"
-            pkg.install_files(prefix, pkg.HERE/"AppRun", library)
+            pkg.install_files(
+                prefix,
+                pkg.HERE/"AppRun",
+                library,
+                extra_libs=[extra_so],
+                extra_licenses=[(extra_lic, "libdatachannel-LICENSE")],
+            )
             config = configparser.ConfigParser()
             config.read(prefix/f"share/applications/{pkg.APP}.desktop", encoding="utf-8")
             entry = config["Desktop Entry"]
             self.assertTrue((prefix/"bin"/entry["Exec"]).is_file())
             self.assertTrue((prefix/"lib/crownsoid"/library.name).is_file())
+            self.assertTrue((prefix/"lib/crownsoid"/extra_so.name).is_file())
+            self.assertTrue((prefix/"share/licenses/crownsoid/libdatachannel-LICENSE").is_file())
             self.assertEqual(entry["Icon"], pkg.APP)
             ET.parse(prefix/f"share/icons/hicolor/scalable/apps/{pkg.APP}.svg")
             metadata = ET.parse(prefix/f"share/metainfo/{pkg.APP}.metainfo.xml")

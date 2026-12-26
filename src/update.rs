@@ -445,7 +445,7 @@ const K256: [u32; 64] = [
 ];
 
 #[cfg(any(test, windows, target_os = "linux"))]
-struct Sha256 {
+pub(crate) struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
@@ -454,7 +454,7 @@ struct Sha256 {
 
 #[cfg(any(test, windows, target_os = "linux"))]
 impl Sha256 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             h: [
                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
@@ -510,7 +510,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -534,7 +534,7 @@ impl Sha256 {
         }
     }
 
-    fn finish_hex(mut self) -> String {
+    pub(crate) fn finish_bytes(mut self) -> [u8; 32] {
         let bits = self.total_len.wrapping_mul(8);
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -546,9 +546,18 @@ impl Sha256 {
         self.buf[self.buf_len..56].fill(0);
         self.buf[56..64].copy_from_slice(&bits.to_be_bytes());
         Self::compress(&mut self.h, &self.buf);
+        let mut out = [0u8; 32];
+        for (i, word) in self.h.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    pub(crate) fn finish_hex(self) -> String {
+        let bytes = self.finish_bytes();
         let mut out = String::with_capacity(64);
-        for word in self.h {
-            out.push_str(&format!("{word:08x}"));
+        for b in bytes {
+            out.push_str(&format!("{b:02x}"));
         }
         out
     }
@@ -654,13 +663,24 @@ pub fn open_url(url: &str) -> bool {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        return Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok();
+        let candidates: &[&str] = if Path::new("/.flatpak-info").is_file() {
+            &["/app/bin/xdg-open", "/usr/bin/xdg-open", "xdg-open"]
+        } else {
+            &["/usr/bin/xdg-open", "xdg-open"]
+        };
+        for bin in candidates {
+            if Command::new(bin)
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        return false;
     }
 }
 
@@ -888,6 +908,24 @@ impl Updater {
             });
             let _ = tx.send(Msg::Checked(result));
         });
+    }
+
+    pub fn restart_appimage(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(appimage) = std::env::var_os("APPIMAGE")
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+            {
+                return Command::new(appimage)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok();
+            }
+        }
+        false
     }
 
     pub fn install(&mut self) -> bool {

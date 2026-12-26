@@ -830,27 +830,27 @@ fn draw_settings_panels(a: &App, t: &Theme) {
         }
         _ => {
             // Brand card
-            bordered(Rect(292., 176., 776., 116.), 12., CARD, BORDER, 1.);
+            bordered(Rect(292., 172., 776., 106.), 12., CARD, BORDER, 1.);
             unsafe {
                 for (p1, p2, p3) in [
-                    (V(316., 202.), V(320., 221.), V(334., 215.)),
-                    (V(334., 198.), V(320., 221.), V(348., 221.)),
-                    (V(352., 202.), V(334., 215.), V(348., 221.)),
+                    (V(316., 196.), V(320., 215.), V(334., 209.)),
+                    (V(334., 192.), V(320., 215.), V(348., 215.)),
+                    (V(352., 196.), V(334., 209.), V(348., 215.)),
                 ] {
                     DrawTriangle(p1, p2, p3, rgb(MINT))
                 }
             }
-            surface(Rect(321., 224., 26., 3.), 1.5, MINT);
-            label(t.bold, "Crownsoid", 364., 194., 26., WHITE);
+            surface(Rect(321., 218., 26., 3.), 1.5, MINT);
+            label(t.bold, "Crownsoid", 364., 188., 26., WHITE);
             let vtext = format!("v{VERSION}");
             let vw = width(t.bold, &vtext, 14.) + 18.;
-            bordered(Rect(500., 198., vw, 24.), 6., ACCENT_BG, 0x1f5950, 1.);
-            label(t.bold, &vtext, 509., 203., 14., MINT);
+            bordered(Rect(500., 192., vw, 24.), 6., ACCENT_BG, 0x1f5950, 1.);
+            label(t.bold, &vtext, 509., 197., 14., MINT);
             label(
                 t.regular,
                 "Boosteroid bulut oyun hizmeti için açık kaynaklı yerel masaüstü istemcisi.",
                 314.,
-                238.,
+                230.,
                 16.,
                 SUB,
             );
@@ -862,14 +862,14 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     std::env::consts::ARCH
                 ),
                 314.,
-                262.,
+                253.,
                 14.5,
                 MUTED,
             );
 
             // Auto-update card
-            bordered(Rect(292., 306., 776., 172.), 12., CARD, BORDER, 1.);
-            label(t.bold, "Otomatik Güncelleme (GitHub)", 314., 324., 19., WHITE);
+            bordered(Rect(292., 288., 776., 162.), 12., CARD, BORDER, 1.);
+            label(t.bold, "Otomatik Güncelleme (GitHub)", 314., 304., 19., WHITE);
             let st_text = a.updater.status_text();
             let st_color = match a.updater.state {
                 update::UpdateState::Available(_)
@@ -879,12 +879,12 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                 update::UpdateState::Error(_) => 0xffbd88,
                 _ => SUB,
             };
-            unsafe { DrawCircle(320, 367, 4., rgb(st_color)) }
+            unsafe { DrawCircle(320, 347, 4., rgb(st_color)) }
             label(
                 t.regular,
                 &fit(t.regular, &st_text, 16.5, 710.),
                 332.,
-                358.,
+                338.,
                 16.5,
                 st_color,
             );
@@ -902,7 +902,7 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     t.regular,
                     &fit(t.regular, &detail, 14.5, 728.),
                     314.,
-                    384.,
+                    364.,
                     14.5,
                     MUTED,
                 );
@@ -911,16 +911,16 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     t.regular,
                     "github.com/boysplaydraw/crownsoid/releases üzerinden yeni sürümler kontrol edilir.",
                     314.,
-                    384.,
+                    364.,
                     14.5,
                     MUTED,
                 );
             }
-            bordered(Rect(292., 554., 776., 94.), 10., CARD, BORDER, 1.);
+            bordered(Rect(292., 512., 776., 96.), 10., CARD, BORDER, 1.);
             let fallback = [
-                "• Linux yerel WebRTC oyun yayını, kapak görselleri, oturum devam ve xdg-open girişi".to_owned(),
-                "• macOS yerel WebRTC oyun yayını (Security.framework TLS, Keychain devam kaydı)".to_owned(),
-                "• Hesap ekranında profil bilgileri ve abonelik durumu kartı".to_owned(),
+                "• Linux ve macOS paketlerinde gömülü libdatachannel v0.25.0 ve minimal LGPL FFmpeg 7.1.1".to_owned(),
+                "• Linux şifreli yerel oturum kasası yedeği ve tek tık AppImage yeniden başlatma".to_owned(),
+                "• Gerçek Boosteroid abonelik planı ve bitiş/yenileme tarihi desteği".to_owned(),
             ];
             let (title, is_new, lines): (String, bool, &[String]) =
                 if let Some(info) = a.updater.available().filter(|i| !i.notes.is_empty()) {
@@ -936,13 +936,13 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                         &entry.lines,
                     )
                 } else {
-                    ("Değişiklik Günlüğü (v0.1.19)".to_owned(), false, &fallback)
+                    (format!("Değişiklik Günlüğü (v{VERSION})"), false, &fallback)
                 };
             label(
                 t.bold,
                 &fit(t.bold, &title, 14.5, 740.),
                 310.,
-                562.,
+                520.,
                 14.5,
                 if is_new { MINT } else { WHITE },
             );
@@ -951,7 +951,7 @@ fn draw_settings_panels(a: &App, t: &Theme) {
                     t.regular,
                     &fit(t.regular, line_txt, 13.5, 740.),
                     310.,
-                    584. + i as f32 * 19.,
+                    542. + i as f32 * 19.,
                     13.5,
                     SUB,
                 );
@@ -979,9 +979,44 @@ pub fn paint(a: &App, b: &[Button], t: &Theme) {
             action_button(a, t, i, button)
         }
     }
-    label(t.regular, &a.msg, 292., 580., 16.5, MINT);
-    if let Some(error) = a.account.storage_error {
-        label(t.regular, error, 292., 598., 16., 0xffc986)
+    if a.page == ACCOUNT || (a.page <= INSTALL && !a.account.connected()) {
+        if let Some(error) = a.account.storage_error {
+            label(t.regular, &fit(t.regular, error, 15.5, 760.), 310., 528., 15.5, 0xffc986);
+        }
+        if !a.msg.is_empty() {
+            label(t.regular, &fit(t.regular, &a.msg, 15.5, 760.), 310., 592., 15.5, MINT);
+        }
+    } else if a.account.details.is_some() {
+        match (!a.msg.is_empty(), a.account.storage_error) {
+            (true, Some(error)) => {
+                label(t.regular, &fit(t.regular, &a.msg, 15., 786.), 292., 582., 15., MINT);
+                label(t.regular, &fit(t.regular, error, 14.5, 786.), 292., 600., 14.5, 0xffc986);
+            }
+            (true, None) => {
+                label(t.regular, &fit(t.regular, &a.msg, 15.5, 786.), 292., 588., 15.5, MINT);
+            }
+            (false, Some(error)) => {
+                label(t.regular, &fit(t.regular, error, 15.5, 786.), 292., 588., 15.5, 0xffc986);
+            }
+            (false, None) => {}
+        }
+    } else if a.page == SETTINGS {
+        if a.settings_tab == 3 {
+            if !a.msg.is_empty() {
+                let m = fit(t.regular, &a.msg, 15., 420.);
+                label(t.regular, &m, 1068. - width(t.regular, &m, 15.), 96., 15., MINT);
+            } else if let Some(error) = a.account.storage_error {
+                let e = fit(t.regular, error, 14.5, 420.);
+                label(t.regular, &e, 1068. - width(t.regular, &e, 14.5), 96., 14.5, 0xffc986);
+            }
+        } else {
+            if !a.msg.is_empty() {
+                label(t.regular, &fit(t.regular, &a.msg, 16., 776.), 292., 580., 16., MINT);
+            }
+            if let Some(error) = a.account.storage_error {
+                label(t.regular, &fit(t.regular, error, 15., 776.), 292., 598., 15., 0xffc986);
+            }
+        }
     }
     footer(a, t);
     if a.perf.enabled {
@@ -990,22 +1025,23 @@ pub fn paint(a: &App, b: &[Button], t: &Theme) {
             None => "Ölçülüyor...".into(),
         };
         let target = format!("Hedef {} Mbps", a.bitrate.0);
-        let w = width(t.regular, &frames, 17.) + width(t.bold, &target, 17.) + 150.;
+        let w = width(t.regular, &frames, 15.5) + width(t.bold, &target, 15.5) + 132.;
+        let h = 32.;
         let x = match a.hud_pos {
             0 | 2 => 252.,
             _ => 1078. - w,
         };
         let y = match a.hud_pos {
-            2 | 3 => 572.,
-            _ => 36.,
+            2 | 3 => 578.,
+            _ => 10.,
         };
-        bordered(Rect(x, y, w, 40.), 10., 0x0f1824, BORDER, 1.);
-        unsafe { DrawCircle((x + 17.) as i32, (y + 20.) as i32, 3.8, rgb(MINT)) }
-        label(t.bold, "Arayüz", x + 28., y + 10., 17., MINT);
-        label(t.regular, &frames, x + 98., y + 10., 17., WHITE);
-        let right = x + w - 16. - width(t.bold, &target, 17.);
-        line(right - 16., y + 10., right - 16., y + 30., 1., BORDER);
-        label(t.bold, &target, right, y + 10., 17., SUB);
+        bordered(Rect(x, y, w, h), 8., 0x0f1824, BORDER, 1.);
+        unsafe { DrawCircle((x + 15.) as i32, (y + h / 2.) as i32, 3.4, rgb(MINT)) }
+        label(t.bold, "Arayüz", x + 25., y + 7., 15.5, MINT);
+        label(t.regular, &frames, x + 88., y + 7., 15.5, WHITE);
+        let right = x + w - 14. - width(t.bold, &target, 15.5);
+        line(right - 14., y + 8., right - 14., y + h - 8., 1., BORDER);
+        label(t.bold, &target, right, y + 7., 15.5, SUB);
     }
     if a.picker.is_some() {
         draw_picker_modal(a, t);
@@ -1247,8 +1283,8 @@ fn details(a: &App, t: &Theme) {
         label(f, &txt, px + 9., 157., 14., if i == 0 { MINT } else { SUB });
         px += pw + 8.;
     }
-    bordered(Rect(292., 213., 786., 238.), 14., CARD, BORDER, 1.);
-    label(t.bold, "Oyun hakkında", 318., 235., 21., WHITE);
+    bordered(Rect(292., 210., 786., 232.), 14., CARD, BORDER, 1.);
+    label(t.bold, "Oyun hakkında", 318., 231., 21., WHITE);
     let desc = if game.description.is_empty() {
         if d.waiting {
             "Bilgiler alınıyor..."
@@ -1283,20 +1319,20 @@ fn details(a: &App, t: &Theme) {
             f,
             &fit(f, &line, 18., 730.),
             318.,
-            276. + i as f32 * 25.,
+            268. + i as f32 * 25.,
             18.,
             SUB,
         );
     }
     if let Some(msg) = d.message {
-        label(f, msg, 292., 467., 17., 0xffc986)
+        label(f, msg, 292., 456., 16.5, 0xffc986)
     } else if d.waiting {
         label(
             f,
             "Boosteroid bilgileri güncelleniyor...",
             292.,
-            467.,
-            17.,
+            456.,
+            16.5,
             DIM,
         )
     }
@@ -1307,7 +1343,7 @@ fn details(a: &App, t: &Theme) {
                     f,
                     &fit(f, line, 16., 780.),
                     292.,
-                    492. + i as f32 * 20.,
+                    478. + i as f32 * 20.,
                     16.,
                     DIM,
                 );
@@ -1322,7 +1358,7 @@ fn details(a: &App, t: &Theme) {
                     crate::OPTIONS[3][a.prefs[3]]
                 ),
                 292.,
-                503.,
+                490.,
                 16.,
                 DIM,
             );

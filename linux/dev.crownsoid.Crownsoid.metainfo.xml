@@ -8,8 +8,8 @@
   <project_license>MIT</project_license>
   <launchable type="desktop-id">dev.crownsoid.Crownsoid.desktop</launchable>
   <description>
-    <p>Sign in by QR code or browser, browse the game catalogue, view profile and subscription status, and stream games natively via WebRTC (requires libdatachannel, FFmpeg 4.4–8, and OpenSSL at runtime).</p>
-    <p xml:lang="tr">QR kodu veya tarayıcıyla oturum aç, oyun kataloğuna göz at, profil ve abonelik durumunu görüntüle ve yerel WebRTC ile oyun yayınını başlat (çalışma zamanında libdatachannel, FFmpeg 4.4–8 ve OpenSSL gerekir).</p>
+    <p>Sign in by QR code or browser, browse the game catalogue, view profile and subscription status, and stream games natively via WebRTC with bundled libdatachannel v0.25.0 and minimal LGPL FFmpeg 7.1.1 (uses system OpenSSL at runtime).</p>
+    <p xml:lang="tr">QR kodu veya tarayıcıyla oturum aç, oyun kataloğuna göz at, profil ve abonelik durumunu görüntüle ve gömülü libdatachannel v0.25.0 ile minimal LGPL FFmpeg 7.1.1 kullanarak yerel WebRTC oyun yayınını başlat (çalışma zamanında sistem OpenSSL kütüphanesini kullanır).</p>
   </description>
   <categories><category>Game</category></categories>
   <releases>

@@ -177,10 +177,118 @@ mod platform {
         assert!(transform(&sealed, false).is_err());
     }
 }
+#[cfg(any(test, target_os = "linux"))]
+mod fallback_crypto {
+    use crate::update::Sha256;
+
+    const MAGIC: &[u8; 5] = b"CRWN1";
+    const NONCE_LEN: usize = 16;
+    const TAG_LEN: usize = 32;
+
+    fn sha256(data: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(data);
+        h.finish_bytes()
+    }
+
+    fn hmac_sha256(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+        let mut ipad = [0x36u8; 64];
+        let mut opad = [0x5cu8; 64];
+        for i in 0..32 {
+            ipad[i] ^= key[i];
+            opad[i] ^= key[i];
+        }
+        let mut inner = Sha256::new();
+        inner.update(&ipad);
+        for p in parts {
+            inner.update(p);
+        }
+        let inner_hash = inner.finish_bytes();
+        let mut outer = Sha256::new();
+        outer.update(&opad);
+        outer.update(&inner_hash);
+        outer.finish_bytes()
+    }
+
+    pub(super) fn derive_key(machine_id: &[u8], home: &[u8], user: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"crownsoid-linux-vault-v1\0");
+        h.update(&(machine_id.len() as u32).to_be_bytes());
+        h.update(machine_id);
+        h.update(&(home.len() as u32).to_be_bytes());
+        h.update(home);
+        h.update(&(user.len() as u32).to_be_bytes());
+        h.update(user);
+        h.finish_bytes()
+    }
+
+    fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; NONCE_LEN], data: &mut [u8]) {
+        for (block_idx, chunk) in data.chunks_mut(32).enumerate() {
+            let mut h = Sha256::new();
+            h.update(enc_key);
+            h.update(nonce);
+            h.update(&(block_idx as u64).to_be_bytes());
+            let ks = h.finish_bytes();
+            for (b, k) in chunk.iter_mut().zip(ks.iter()) {
+                *b ^= *k;
+            }
+        }
+    }
+
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    pub(super) fn seal(key: &[u8; 32], nonce: [u8; NONCE_LEN], plaintext: &[u8]) -> Vec<u8> {
+        let enc_key = sha256(&[&key[..], b"enc"].concat());
+        let mac_key = sha256(&[&key[..], b"mac"].concat());
+        let mut ct = plaintext.to_vec();
+        xor_keystream(&enc_key, &nonce, &mut ct);
+        let tag = hmac_sha256(&mac_key, &[MAGIC, &nonce, &ct]);
+        let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + ct.len() + TAG_LEN);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        out.extend_from_slice(&tag);
+        out
+    }
+
+    pub(super) fn unseal(key: &[u8; 32], blob: &[u8]) -> Option<Vec<u8>> {
+        let min_len = MAGIC.len() + NONCE_LEN + TAG_LEN;
+        if blob.len() < min_len || blob.len() > 1024 * 1024 + min_len || &blob[..5] != MAGIC {
+            return None;
+        }
+        let nonce: [u8; NONCE_LEN] = blob[5..5 + NONCE_LEN].try_into().ok()?;
+        let ct_end = blob.len() - TAG_LEN;
+        let ct = &blob[5 + NONCE_LEN..ct_end];
+        let tag = &blob[ct_end..];
+        let enc_key = sha256(&[&key[..], b"enc"].concat());
+        let mac_key = sha256(&[&key[..], b"mac"].concat());
+        let expected = hmac_sha256(&mac_key, &[MAGIC, &nonce, ct]);
+        if !ct_eq(tag, &expected) {
+            return None;
+        }
+        let mut pt = ct.to_vec();
+        xor_keystream(&enc_key, &nonce, &mut pt);
+        Some(pt)
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
+    use super::fallback_crypto;
     use std::{
-        io::{self, Write},
+        fs,
+        io::{self, Read, Write},
+        os::unix::fs::PermissionsExt,
+        path::PathBuf,
         process::Stdio,
     };
     fn keyring(
@@ -212,33 +320,132 @@ mod platform {
         }
         Ok(Some(out.stdout))
     }
+    fn vault_dir() -> io::Result<PathBuf> {
+        let base = if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty())
+        {
+            PathBuf::from(xdg)
+        } else {
+            let home = std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .ok_or(io::ErrorKind::NotFound)?;
+            PathBuf::from(home).join(".config")
+        };
+        Ok(base.join("Crownsoid"))
+    }
+    fn vault_path(name: &str) -> io::Result<PathBuf> {
+        Ok(vault_dir()?.join(name))
+    }
+    fn machine_key() -> io::Result<[u8; 32]> {
+        let machine_id = fs::read_to_string("/etc/machine-id")
+            .or_else(|_| fs::read_to_string("/var/lib/dbus/machine-id"))
+            .unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default();
+        Ok(fallback_crypto::derive_key(
+            machine_id.trim().as_bytes(),
+            home.as_bytes(),
+            user.as_bytes(),
+        ))
+    }
+    fn random_nonce() -> io::Result<[u8; 16]> {
+        let mut nonce = [0u8; 16];
+        fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        Ok(nonce)
+    }
+    fn file_put(name: &str, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() || data.len() > 1024 * 1024 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let dir = vault_dir()?;
+        fs::create_dir_all(&dir)?;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        let path = dir.join(name);
+        let temp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        let blob = fallback_crypto::seal(&machine_key()?, random_nonce()?, data);
+        let res = (|| -> io::Result<()> {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&temp)?;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+            f.write_all(&blob)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&temp, &path)?;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        res
+    }
+    fn file_get(name: &str) -> io::Result<Option<Vec<u8>>> {
+        let path = vault_path(name)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        if fs::metadata(&path)?.len() > 1024 * 1024 + 64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let blob = fs::read(&path)?;
+        fallback_crypto::unseal(&machine_key()?, &blob)
+            .map(Some)
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+    fn file_remove(name: &str) -> io::Result<()> {
+        match fs::remove_file(vault_path(name)?) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
     pub fn get() -> io::Result<Option<Vec<u8>>> {
-        keyring("lookup", "boosteroid", "Crownsoid Boosteroid", None)
+        match keyring("lookup", "boosteroid", "Crownsoid Boosteroid", None) {
+            Ok(Some(v)) => Ok(Some(v)),
+            _ => file_get("session.vault"),
+        }
     }
     pub fn put(data: &[u8]) -> io::Result<()> {
-        keyring("store", "boosteroid", "Crownsoid Boosteroid", Some(data)).map(|_| ())
+        match keyring("store", "boosteroid", "Crownsoid Boosteroid", Some(data)) {
+            Ok(_) => {
+                let _ = file_remove("session.vault");
+                Ok(())
+            }
+            Err(_) => file_put("session.vault", data),
+        }
     }
     pub fn remove() -> io::Result<()> {
-        keyring("clear", "boosteroid", "Crownsoid Boosteroid", None).map(|_| ())
+        let _ = keyring("clear", "boosteroid", "Crownsoid Boosteroid", None);
+        file_remove("session.vault")
     }
     pub fn remember(game: u64, id: &str) -> io::Result<()> {
         let value = format!("{game}\n{id}");
-        keyring(
+        match keyring(
             "store",
             "boosteroid-resume",
             "Crownsoid Boosteroid Resume",
             Some(value.as_bytes()),
-        )
-        .map(|_| ())
+        ) {
+            Ok(_) => {
+                let _ = file_remove("resume.vault");
+                Ok(())
+            }
+            Err(_) => file_put("resume.vault", value.as_bytes()),
+        }
     }
     pub fn resume() -> Option<(u64, String)> {
-        let data = keyring(
+        let data = match keyring(
             "lookup",
             "boosteroid-resume",
             "Crownsoid Boosteroid Resume",
             None,
-        )
-        .ok()??;
+        ) {
+            Ok(Some(v)) => v,
+            _ => file_get("resume.vault").ok()??,
+        };
         let (game, id) = std::str::from_utf8(&data).ok()?.split_once('\n')?;
         let trimmed = id.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -247,16 +454,13 @@ mod platform {
         Some((game.trim().parse().ok()?, trimmed.to_owned()))
     }
     pub fn clear_resume() -> io::Result<()> {
-        match keyring(
+        let _ = keyring(
             "clear",
             "boosteroid-resume",
             "Crownsoid Boosteroid Resume",
             None,
-        ) {
-            Ok(_) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
+        );
+        file_remove("resume.vault")
     }
 }
 #[cfg(target_os = "macos")]
@@ -402,4 +606,27 @@ fn session_format_roundtrip() {
     let restored = Session::parse(&encode(&s), None).unwrap();
     assert_eq!(restored.headers(), s.headers());
     assert_eq!(restored.refresh, s.refresh);
+}
+
+#[test]
+fn linux_vault_crypto_roundtrip_and_tamper_detection() {
+    let key = fallback_crypto::derive_key(b"machine-abc", b"/home/tester", b"tester");
+    let other_key = fallback_crypto::derive_key(b"machine-xyz", b"/home/tester", b"tester");
+    let secret = b"crownsoid-session-payload-test-1234567890";
+    let nonce1 = [1u8; 16];
+    let nonce2 = [2u8; 16];
+    let sealed1 = fallback_crypto::seal(&key, nonce1, secret);
+    let sealed2 = fallback_crypto::seal(&key, nonce2, secret);
+    assert_ne!(sealed1, sealed2);
+    assert!(!sealed1.windows(secret.len()).any(|w| w == secret));
+    assert_eq!(fallback_crypto::unseal(&key, &sealed1).as_deref(), Some(&secret[..]));
+    assert!(fallback_crypto::unseal(&other_key, &sealed1).is_none());
+    let mut tampered = sealed1.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    assert!(fallback_crypto::unseal(&key, &tampered).is_none());
+    let mut bad_tag = sealed1;
+    let last = bad_tag.len() - 1;
+    bad_tag[last] ^= 0x01;
+    assert!(fallback_crypto::unseal(&key, &bad_tag).is_none());
 }
