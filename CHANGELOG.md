@@ -2,6 +2,13 @@
 
 Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
 
+## v0.1.21 (2026-12-26)
+- **Linux gömülü medya bağımlılıkları**: Tüm Linux paketleri (`AppImage`, `.deb`, `.rpm`, `.flatpak`) artık `libdatachannel v0.25.0` ve minimal LGPL **FFmpeg 7.1.1** (statik `dav1d 1.5.1`: `h264`, `hevc`, `opus`, `libdav1d`, `mjpeg`, `webp`, `png`, `bmp`, `gif`) kütüphanelerini `$ORIGIN` RPATH ile doğrudan paket içinde barındırır; hem canlı yayın hem kapak görselleri ek kurulum olmadan çalışır.
+- **Linux şifreli yerel oturum kasası yedeği**: `secret-tool` bulunmayan/çalışmayan ortamlarda (ör. KDE Plasma) oturum ve devam kaydı `$XDG_CONFIG_HOME/Crownsoid/` altında `0600` izinli, SHA-256 CTR + HMAC-SHA-256 ile şifreli yerel kasaya kaydedilir.
+- **Sürüm senkronu ve AppImage yeniden başlatma**: Masaüstü sürümü artık `Cargo.toml` (`CARGO_PKG_VERSION`) ile senkron tutulur ve AppImage güncellemesi indirildikten sonra tek tıkla **"Yeniden başlat"** desteklenir.
+- **Masaüstü arayüz düzeltmeleri**: Ekran bazlı çakışmasız durum/hata mesajı yerleşimi, üst performans çubuğunun (`y=10`) başlık/kart üstüne binmesinin giderilmesi ve `™`/`®` gibi font karakterlerinin eklenmesi.
+- **PS4 `v01.25`**: ICE zaman aşımı, çıkış sonrası temiz oturum sıfırlama ve Videodec2/Gnm senkronu, SDL ses thread güvenliği, `frame_buf` kilidi ve SRTP sınır kontrolleriyle `CE-34878-0` çökme düzeltmeleri (`CRWN00001`).
+
 ## v0.1.20 (2026-12-26)
 - **Abonelik planı ve geçerlilik/yenileme tarihi düzeltmesi (tüm platformlar)**: Boosteroid web istemcisinin gerçek üretim uç noktaları (`/api/v1/user` ve `/api/v1/payments/subscriptions/active` → `/api/v1/payments/subscriptions`) ile alan adları (`billingPlan`, `billingTariff`, `statusCode`, `nextPaymentDatetime`, `canceledDatetime`) eklendi; abonelik bilgisi erken kesilmeden plan adı ve tarih tamamlanana kadar sorgulanır (**Windows**, **macOS**, **Linux**, **Android** ve **PS4**).
 - **macOS gömülü canlı yayın bağımlılıkları**: `Crownsoid-macos-arm64.dmg` ve `Crownsoid-macos-x64.dmg` artık `libdatachannel.dylib` v0.25.0 ve minimal LGPL **FFmpeg 7.1.1** (`H.264`, `H.265`, `AV1/dav1d`, `Opus`, `libswresample`) kütüphanelerini doğrudan paket içinde barındırır; Homebrew veya ek kurulum gerekmez.

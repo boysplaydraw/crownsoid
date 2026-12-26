@@ -13,6 +13,12 @@
   </description>
   <categories><category>Game</category></categories>
   <releases>
+    <release version="0.1.21" date="2026-12-26">
+      <description>
+        <p>Bundled libdatachannel v0.25.0 and minimal LGPL FFmpeg 7.1.1 (with static dav1d 1.5.1) into all Linux packages (AppImage, deb, rpm, Flatpak) for out-of-the-box WebRTC streaming and JPEG/WebP cover artwork decoding. Added an encrypted 0600 local session vault fallback when secret-tool is unavailable (e.g. KDE Plasma), one-click AppImage restart after update, CARGO_PKG_VERSION sync, extended font glyphs, and UI text/HUD overlap fixes.</p>
+        <p xml:lang="tr">Tüm Linux paketlerine (AppImage, deb, rpm, Flatpak) kutudan çıktığı gibi WebRTC yayını ve JPEG/WebP kapak görselleri için gömülü libdatachannel v0.25.0 ve minimal LGPL FFmpeg 7.1.1 (statik dav1d 1.5.1) eklendi. secret-tool olmayan ortamlarda (ör. KDE Plasma) 0600 izinli şifreli yerel oturum kasası yedeği, güncelleme sonrası tek tık AppImage yeniden başlatma, sürüm senkronu, genişletilmiş font karakterleri ve arayüz yazı/HUD çakışma düzeltmeleri.</p>
+      </description>
+    </release>
     <release version="0.1.20" date="2026-12-26">
       <description>
         <p>Fixed Boosteroid subscription plan name and renewal/expiry date retrieval using the live /api/v1/user and /api/v1/payments/subscriptions/active endpoints (billingPlan, billingTariff, statusCode, nextPaymentDatetime, canceledDatetime), plus bundled libdatachannel v0.25.0 and minimal LGPL FFmpeg 7.1.1 in macOS DMGs and PS4 v01.23.</p>
