@@ -878,7 +878,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
             unsafe { pause_ms(5); }
         }
     }
-    let (peer_ip, peer_port, peer_via_turn) = peer_addr.unwrap();
+    let Some((peer_ip, peer_port, peer_via_turn)) = peer_addr else {
+        return Err(LOST.into());
+    };
 
     // DTLS 1.2 + DTLS-SRTP handshake.
     let is_client = !remote.setup_active;
@@ -1132,6 +1134,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
                     let Some(pt_len) = srtp.unprotect_rtp(&mut pkt[off..off + inner_len]) else {
                         continue;
                     };
+                    if pt_len < 12 {
+                        continue;
+                    }
                     let rtp = &pkt[off..off + pt_len];
                     if pt == remote.opus_pt && !opus_ptr.is_null() {
                         if let Some(payload) = rtp_payload(rtp) {
@@ -1166,7 +1171,8 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
                     } else if pt == remote.h264_pt {
                         rx_bytes += pt_len as u64;
                         rx_pkts += 1;
-                        let ssrc = u32::from_be_bytes(rtp[8..12].try_into().unwrap());
+                        let Ok(ssrc_bytes) = rtp[8..12].try_into() else { continue; };
+                        let ssrc = u32::from_be_bytes(ssrc_bytes);
                         if video_ssrc == 0 { video_ssrc = ssrc; }
                         let seq = u16::from_be_bytes([rtp[2], rtp[3]]);
                         if let Some(prev) = last_video_seq {

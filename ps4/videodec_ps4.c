@@ -107,23 +107,31 @@ extern int nv12_to_rgb32_scaled(const uint8_t *y, int y_stride,
                                 int rshift, int gshift, int bshift);
 
 extern uint32_t ticks(void);
-static volatile int g_hwdec_gnm_used = 0;
-static volatile uint32_t g_last_gnm_submit = 0;
+static int g_hwdec_gnm_used = 0;
+static int g_gnm_in_call = 0;
+static uint32_t g_last_gnm_submit = 0;
 
 void ps4_hwdec_frame_done(void) {
-    if (g_hwdec_gnm_used) {
+    if (!__atomic_load_n(&g_hwdec_gnm_used, __ATOMIC_ACQUIRE)) return;
+    __atomic_fetch_add(&g_gnm_in_call, 1, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&g_hwdec_gnm_used, __ATOMIC_ACQUIRE)) {
         sceGnmSubmitDone();
-        g_last_gnm_submit = ticks();
+        __atomic_store_n(&g_last_gnm_submit, ticks(), __ATOMIC_RELEASE);
     }
+    __atomic_fetch_sub(&g_gnm_in_call, 1, __ATOMIC_RELEASE);
 }
 
 void ps4_hwdec_poll_submit(void) {
-    if (!g_hwdec_gnm_used) return;
+    if (!__atomic_load_n(&g_hwdec_gnm_used, __ATOMIC_ACQUIRE)) return;
     uint32_t now = ticks();
-    if ((uint32_t)(now - g_last_gnm_submit) >= 4u) {
+    uint32_t last = __atomic_load_n(&g_last_gnm_submit, __ATOMIC_ACQUIRE);
+    if ((uint32_t)(now - last) < 4u) return;
+    __atomic_fetch_add(&g_gnm_in_call, 1, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&g_hwdec_gnm_used, __ATOMIC_ACQUIRE)) {
         sceGnmSubmitDone();
-        g_last_gnm_submit = now;
+        __atomic_store_n(&g_last_gnm_submit, now, __ATOMIC_RELEASE);
     }
+    __atomic_fetch_sub(&g_gnm_in_call, 1, __ATOMIC_RELEASE);
 }
 
 typedef struct {
@@ -185,6 +193,13 @@ static void dmem_free(DmemBlock *b) {
 void ps4_hwdec_close(void *handle) {
     if (!handle) return;
     Ps4HwDec *h = (Ps4HwDec *)handle;
+    __atomic_store_n(&g_hwdec_gnm_used, 0, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&g_gnm_in_call, __ATOMIC_ACQUIRE) > 0) {
+        __builtin_ia32_pause();
+    }
+    if (h->dec || h->queue) {
+        sceGnmSubmitDone();
+    }
     if (h->dec) sceVideodec2DeleteDecoder(h->dec);
     for (int i = 0; i < VD2_FRAME_COUNT; i++) dmem_free(&h->frames[i]);
     dmem_free(&h->input_mem);
@@ -301,8 +316,8 @@ void *ps4_hwdec_open(int high_res) {
         ps4_hwdec_close(h);
         return NULL;
     }
-    g_hwdec_gnm_used = 1;
-    g_last_gnm_submit = ticks();
+    __atomic_store_n(&g_last_gnm_submit, ticks(), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_hwdec_gnm_used, 1, __ATOMIC_RELEASE);
     return h;
 }
 

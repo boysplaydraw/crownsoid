@@ -68,11 +68,11 @@ static int network_init(void) {
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
     sceNetInit();
-    net_pool=sceNetPoolCreate("Crownsoid",1024*1024,0);
+    net_pool=sceNetPoolCreate("Crownsoid",2*1024*1024,0);
     if(net_pool<0)return -1;
     ssl=sceSslInit(1024*1024);
     if(ssl<0)return -1;
-    http=sceHttpInit(net_pool,ssl,2*1024*1024);
+    http=sceHttpInit(net_pool,ssl,4*1024*1024);
     return http;
 }
 

@@ -19,6 +19,7 @@ extern int ps4_hwdec_decode(void *handle, const unsigned char *annexb, int len,
 extern void ps4_hwdec_close(void *handle);
 
 static SDL_mutex *guard;
+static SDL_mutex *audio_guard;
 static SDL_Thread *player;
 static SDL_Thread *decoder_thread;
 static SDL_atomic_t finished, leave, decode_exit, pli_needed;
@@ -174,8 +175,10 @@ static int decode_entry(void *unused) {
                     break;
                 }
             }
+            SDL_LockMutex(guard);
             ensure_frame_buf(0, px_count);
             ensure_frame_buf(1, px_count);
+            SDL_UnlockMutex(guard);
         }
 
         SDL_LockMutex(guard);
@@ -246,23 +249,29 @@ static int decode_entry(void *unused) {
 static int play_entry(void *p) {
     play_run(p);
     media_rumble(0, 0);
-    if (sound) {
-        SDL_PauseAudioDevice(sound, 1);
-        SDL_ClearQueuedAudio(sound);
+    if (audio_guard) {
+        SDL_LockMutex(audio_guard);
+        if (sound) {
+            SDL_PauseAudioDevice(sound, 1);
+            SDL_ClearQueuedAudio(sound);
+        }
+        SDL_UnlockMutex(audio_guard);
     }
     SDL_AtomicSet(&finished, 1);
     return 0;
 }
 
 static SDL_Thread *create_ps4_thread(SDL_ThreadFunction fn, const char *name, void *data) {
-    SDL_Thread *t = SDL_CreateThreadWithStackSize(fn, name, 512 * 1024, data);
+    SDL_Thread *t = SDL_CreateThreadWithStackSize(fn, name, 1024 * 1024, data);
+    if (!t) t = SDL_CreateThreadWithStackSize(fn, name, 512 * 1024, data);
     if (!t) t = SDL_CreateThread(fn, name, data);
     return t;
 }
 
 int play_start(void *p, int hwdec) {
     if (!guard) guard = SDL_CreateMutex();
-    if (!guard) return -1;
+    if (!audio_guard) audio_guard = SDL_CreateMutex();
+    if (!guard || !audio_guard) return -1;
     if (player) return -2;
 
     surf_rshift = surface->format->Rshift;
@@ -277,11 +286,16 @@ int play_start(void *p, int hwdec) {
     SDL_AtomicSet(&cur_mouse_y, 500);
     media_rumble(0, 0);
 
+    // Initialize SDL audio strictly on the main thread before spawning workers.
+    SDL_LockMutex(audio_guard);
+    if (hwdec >= 0) ensure_audio_open();
     if (sound) {
         SDL_ClearQueuedAudio(sound);
-        SDL_PauseAudioDevice(sound, 0);
+        SDL_PauseAudioDevice(sound, hwdec >= 0 ? 0 : 1);
     }
+    SDL_UnlockMutex(audio_guard);
 
+    SDL_LockMutex(guard);
     memset(controls, 0, sizeof(controls));
     nkeys = 0;
     paste_len = 0;
@@ -290,8 +304,15 @@ int play_start(void *p, int hwdec) {
     toast_until = 0;
     pending_len = 0;
     frame_ready = 0;
+    frame_read_idx = -1;
     has_decoded_frame = 0;
     stream_started_tick = 0;
+    if (hwdec >= 0) {
+        int px_count = (surf_w > 0 ? surf_w : 1920) * (surf_h > 0 ? surf_h : 1080);
+        ensure_frame_buf(0, px_count);
+        ensure_frame_buf(1, px_count);
+    }
+    SDL_UnlockMutex(guard);
     hid_reset_stream_state();
     SDL_AtomicSet(&leave, 0);
     SDL_AtomicSet(&finished, 0);
@@ -338,14 +359,19 @@ void *play_poll(void) {
         SDL_WaitThread(decoder_thread, NULL);
         decoder_thread = NULL;
     }
-    if (sound) {
-        SDL_PauseAudioDevice(sound, 1);
-        SDL_ClearQueuedAudio(sound);
+    if (audio_guard) {
+        SDL_LockMutex(audio_guard);
+        if (sound) {
+            SDL_PauseAudioDevice(sound, 1);
+            SDL_ClearQueuedAudio(sound);
+        }
+        SDL_UnlockMutex(audio_guard);
     }
     media_rumble(0, 0);
     SDL_LockMutex(guard);
     pending_len = 0;
     frame_ready = 0;
+    frame_read_idx = -1;
     has_decoded_frame = 0;
     stream_started_tick = 0;
     nkeys = 0;
@@ -405,11 +431,13 @@ int media_decoded_count(void) { return SDL_AtomicGet(&decoded_frames); }
 int media_active_decoder(void) { return SDL_AtomicGet(&active_dec); }
 
 void media_audio(const unsigned char *p, int n) {
-    if (!p || n <= 0 || n > 48000 || n % 4 != 0) return;
-    ensure_audio_open();
-    if (!sound) return;
-    if (SDL_GetQueuedAudioSize(sound) > 24000) SDL_ClearQueuedAudio(sound);
-    SDL_QueueAudio(sound, p, (Uint32)n);
+    if (!audio_guard || !p || n <= 0 || n > 48000 || n % 4 != 0) return;
+    SDL_LockMutex(audio_guard);
+    if (sound) {
+        if (SDL_GetQueuedAudioSize(sound) > 24000) SDL_ClearQueuedAudio(sound);
+        SDL_QueueAudio(sound, p, (Uint32)n);
+    }
+    SDL_UnlockMutex(audio_guard);
 }
 
 static void hud_text(int x, int y, int size, int bold, int max_w, uint32_t color, const char *s) {
