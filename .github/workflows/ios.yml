@@ -11,19 +11,24 @@ permissions:
 jobs:
   build:
     timeout-minutes: 25
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
+          set -euo pipefail
+          URL="https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.artifactbundle.zip"
+          ZIP="$RUNNER_TEMP/xcodegen.artifactbundle.zip"
+          rm -rf "$RUNNER_TEMP/xcodegen"
+          mkdir -p "$RUNNER_TEMP/xcodegen"
+          curl -fsSL --retry 3 "$URL" -o "$ZIP"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/xcodegen"
+          BIN="$(find "$RUNNER_TEMP/xcodegen" -type f -name xcodegen | head -n 1)"
+          test -n "$BIN"
+          chmod +x "$BIN"
+          echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
+          "$BIN" --version
 
       - name: Download and verify WebRTC.xcframework M159
         run: |
