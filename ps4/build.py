@@ -467,9 +467,9 @@ def package(output=root / 'PS4.pkg'):
         sfo = 'sce_sys/param.sfo'
         tool('sfo_new', sfo)
         for key, size, value in [
-            ('APP_TYPE', 4, 1), ('APP_VER', 8, '01.27'), ('ATTRIBUTE', 4, 0),
+            ('APP_TYPE', 4, 1), ('APP_VER', 8, '01.28'), ('ATTRIBUTE', 4, 0),
             ('CATEGORY', 4, 'gd'), ('CONTENT_ID', 48, cid), ('DOWNLOAD_DATA_SIZE', 4, 0),
-            ('SYSTEM_VER', 4, 0), ('TITLE', 128, 'Crownsoid'), ('TITLE_ID', 12, title), ('VERSION', 8, '01.27'),
+            ('SYSTEM_VER', 4, 0), ('TITLE', 128, 'Crownsoid'), ('TITLE_ID', 12, title), ('VERSION', 8, '01.28'),
         ]:
             tool('sfo_setentry', sfo, key, '--type', 'Integer' if isinstance(value, int) else 'Utf8',
                  '--maxsize', str(size), '--value', str(value))

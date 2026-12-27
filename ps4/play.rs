@@ -255,7 +255,7 @@ fn gw_call_timeout(
     if !(200..300).contains(&code) {
         return Err(format!("[5/5] Ağ geçidi isteği başarısız ({action}, HTTP {code})."));
     }
-    if got <= 0 {
+    if got <= 0 || action == "addIceCandidate" {
         return Ok(Value::Null);
     }
     serde_json::from_slice(&buf[..got as usize]).map_err(|_| String::from("WebRTC yanıtı okunamadı."))
@@ -646,15 +646,14 @@ fn allocate_turn(udp_fd: i32, servers: &[TurnServer]) -> Option<TurnAlloc> {
     None
 }
 
-fn send_peer_pkt(udp_fd: i32, peer_ip: u32, peer_port: u16, turn: Option<&TurnAlloc>, via_turn: bool, data: &[u8]) {
+fn send_peer_pkt(udp_fd: i32, peer_ip: u32, peer_port: u16, turn: Option<&TurnAlloc>, via_turn: bool, data: &[u8]) -> bool {
     if via_turn {
         if let Some(ta) = turn {
             let ind = build_turn_send_ind(peer_ip, peer_port, data);
-            unsafe { net_udp_sendto(udp_fd, ta.server_ip, ta.server_port, ind.as_ptr(), ind.len() as i32); }
-            return;
+            return unsafe { net_udp_sendto(udp_fd, ta.server_ip, ta.server_port, ind.as_ptr(), ind.len() as i32) == ind.len() as i32 };
         }
     }
-    unsafe { net_udp_sendto(udp_fd, peer_ip, peer_port, data.as_ptr(), data.len() as i32); }
+    unsafe { net_udp_sendto(udp_fd, peer_ip, peer_port, data.as_ptr(), data.len() as i32) == data.len() as i32 }
 }
 
 fn unwrap_udp_pkt<'a>(pkt: &'a [u8], sip: u32, sport: u16, turn: Option<&TurnAlloc>) -> (u32, u16, &'a [u8], bool) {
@@ -716,7 +715,7 @@ fn terminate_native(t: &Ticket) -> PResult<()> {
     Err("Kapanış komutu iletilemedi.".into())
 }
 
-fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
+fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool, attempt: u32) -> PResult<()> {
     let (w, h) = if s.res == 1 { (1920u32, 1080u32) } else { (1280u32, 720u32) };
     let fps = if s.fps == 1 { 30u32 } else { 60u32 };
     let mbps = (s.mbps.clamp(10, 35)) as u32;
@@ -754,8 +753,8 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
     let ice_json = optional_gateway(gw_call(&t.host, "getIceServers", &peer_id, &t.id, None))?;
     let combined_ice = Value::Array(vec![params, ice_json]);
-    let stun_servers = parse_ice_servers(&combined_ice);
-    let turn_servers = parse_turn_servers(&combined_ice);
+    let stun_servers = parse_ice_servers(&combined_ice, attempt);
+    let turn_servers = parse_turn_servers(&combined_ice, attempt);
     check()?;
 
     let mut local_ip_be = 0u32;
@@ -799,19 +798,10 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     let remote = parse_answer(ans_sdp).map_err(String::from)?;
     let remote_fp_c = CString::new(remote.fingerprint.as_str()).map_err(|_| String::from(LOST))?;
 
-    // Send gathered local candidates for both audio (0) and video (1) mids.
-    for c in &local_cands {
-        for (mid, idx) in [("0", 0), ("1", 1)] {
-            pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
-            let body = json!({"candidate": c.line, "sdpMid": mid, "sdpMLineIndex": idx}).to_string();
-            optional_gateway(gw_call_timeout(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body), 2500))?;
-        }
-        check()?;
-    }
-
     // ICE connectivity checks (direct STUN/host + TURN relay active together).
-    note("Yayın sunucusuyla bağlantı kuruluyor…");
+    note(&format!("[5/5] ICE bağlantısı kuruluyor • Deneme {attempt}/3"));
     let mut remote_cands = remote.candidates.clone();
+    rtc::add_remote_candidates(&ans_val, &mut remote_cands, 6);
     let stun_user = format!("{}:{local_ufrag}", remote.ice_ufrag);
     let inbound_user = format!("{local_ufrag}:{}", remote.ice_ufrag);
     let mut checks = alloc::collections::VecDeque::new();
@@ -819,45 +809,20 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     let mut peer_addr: Option<(u32, u16, bool)> = None;
     let ice_start = now();
     let mut last_ws_poll = ice_start;
-    let mut last_ice_poll = if remote_cands.is_empty() { ice_start.wrapping_sub(750) } else { ice_start };
-    let mut trickle_polls = 0u8;
+    let mut exchange = rtc::IceExchange::new(!remote_cands.is_empty());
+    let mut udp_sent = 0u32;
+    let mut udp_received = 0u32;
+    let mut udp_errors = 0u32;
+    let mut last_progress = ice_start;
     let mut last_turn_perm = ice_start.wrapping_sub(2000);
     let mut last_stun_tx = ice_start.wrapping_sub(200);
     let mut pkt = vec![0u8; 65536];
 
     while peer_addr.is_none() {
         check()?;
-        if elapsed(ice_start) > 25_000 {
-            return Err(format!("[5/5] ICE zaman aşımı. Yerel: {} • STUN: {} • TURN: {} • Uzak: {}",
-                local_cands.len(),
-                local_cands.iter().filter(|c|c.typ=="srflx").count(),
-                if turn_alloc.is_some() { 1 } else { 0 },
-                remote_cands.len()));
-        }
         if elapsed(last_ws_poll) >= 100 {
             pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
             last_ws_poll = now();
-        }
-        let poll_wait = if remote_cands.is_empty() {
-            Some(750u32)
-        } else {
-            match trickle_polls {
-                0 => Some(1200),
-                1 => Some(1600),
-                2 => Some(2200),
-                3 => Some(3000),
-                _ => None,
-            }
-        };
-        if let Some(wait_ms) = poll_wait {
-            if elapsed(last_ice_poll) >= wait_ms {
-                let v = optional_gateway(gw_call_timeout(&t.host, "getIceCandidate", &peer_id, &t.id, None, 2500))?;
-                rtc::add_remote_candidates(&v, &mut remote_cands, 6);
-                if !remote_cands.is_empty() {
-                    trickle_polls = trickle_polls.saturating_add(1);
-                }
-                last_ice_poll = now();
-            }
         }
         if let Some(ref ta) = turn_alloc {
             if !remote_cands.is_empty() && elapsed(last_turn_perm) >= 2000 {
@@ -881,9 +846,13 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
             if checks.len()>=16 {checks.pop_front();}
             checks.push_back(tx);
             for c in &remote_cands {
-                unsafe { net_udp_sendto(udp.0, c.ip_be, c.port, req.as_ptr(), req.len() as i32); }
-                if turn_alloc.is_some() {
-                    send_peer_pkt(udp.0, c.ip_be, c.port, turn_alloc.as_ref(), true, &req);
+                for via_turn in [false, true] {
+                    if via_turn && turn_alloc.is_none() { continue; }
+                    if send_peer_pkt(udp.0, c.ip_be, c.port, turn_alloc.as_ref(), via_turn, &req) {
+                        udp_sent += 1;
+                    } else {
+                        udp_errors += 1;
+                    }
                 }
             }
             last_stun_tx = now();
@@ -892,7 +861,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
             let mut sip = 0u32;
             let mut sport = 0u16;
             let n = unsafe { net_udp_recvfrom_nb(udp.0, pkt.as_mut_ptr(), pkt.len() as i32, &mut sip, &mut sport) };
-            if n <= 0 { break; }
+            if n < 0 { udp_errors += 1; break; }
+            if n == 0 { break; }
+            udp_received += 1;
             let (eff_ip, eff_port, inner, via_turn) = unwrap_udp_pkt(&pkt[..n as usize], sip, sport, turn_alloc.as_ref());
             if !inner.is_empty() && inner[0] <= 3 {
                 if let Some(st) = rtc::ice_packet(inner,&local_pwd,&remote.ice_pwd,&inbound_user) {
@@ -907,7 +878,37 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
                 }
             }
         }
-        if peer_addr.is_none() {
+        if peer_addr.is_some() { break; }
+        let ms = elapsed(ice_start);
+        if ms >= rtc::ICE_TIMEOUT_MS {
+            let stun = local_cands.iter().filter(|c|c.typ=="srflx").count();
+            let turn = usize::from(turn_alloc.is_some());
+            return Err(format!(
+                "[5/5] ICE zaman aşımı • Deneme {attempt}/3\nYerel {} • STUN {stun} • TURN {turn}/{} • Uzak {}\nUDP giden {udp_sent} • Gelen {udp_received} • Hata {udp_errors} • Aday hatası {}",
+                local_cands.len(), turn_servers.len().min(2), remote_cands.len(), exchange.errors));
+        }
+        if elapsed(last_progress) >= 3_000 {
+            note(&format!("[5/5] ICE {attempt}/3 • {} sn • Uzak adres {}", ms / 1000, remote_cands.len()));
+            last_progress = now();
+        }
+        // The SDP already carries all local candidates. Send additional trickle
+        // requests one at a time, interleaved with UDP, never as a blocking batch.
+        if let Some(action) = exchange.next(ms, local_cands.len()) {
+            let result = match action {
+                rtc::IceAction::Poll => gw_call_timeout(&t.host, "getIceCandidate", &peer_id, &t.id, None, 2000),
+                rtc::IceAction::Publish(i) => {
+                    let idx = i % 2;
+                    let body = json!({"candidate":local_cands[i / 2].line, "sdpMid":idx.to_string(), "sdpMLineIndex":idx}).to_string();
+                    gw_call_timeout(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body), 2000)
+                }
+            };
+            let success = result.is_ok();
+            let v = optional_gateway(result)?;
+            if action == rtc::IceAction::Poll {
+                rtc::add_remote_candidates(&v, &mut remote_cands, 6);
+            }
+            exchange.completed(action, elapsed(ice_start), success, !remote_cands.is_empty());
+        } else {
             unsafe { pause_ms(5); }
         }
     }
@@ -915,6 +916,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
         return Err(LOST.into());
     };
 
+    note("[5/5] ICE bağlandı • DTLS kuruluyor…");
     // DTLS 1.2 + DTLS-SRTP handshake.
     let is_client = !remote.setup_active;
     let dtls_rc = unsafe { dtls_start(dtls.0, if is_client { 1 } else { 0 }, now()) };
@@ -1791,9 +1793,16 @@ impl Job {
         for i in 0..3 {
             check()?;
             if i > 0 {
-                note("Yayın kesildi. Aynı oturuma yeniden bağlanılıyor…");
+                note(&format!("[5/5] Aynı oturuma bağlanılıyor • Deneme {}/3", i+1));
                 wait(1500 * i)?;
-                let a = match self.current() {
+                let mut snapshot = self.current();
+                if matches!(snapshot, Ok(None)) {
+                    // A gateway hangup can briefly leave the active list empty.
+                    // Recheck once, but never enqueue or resume another session.
+                    wait(1500)?;
+                    snapshot = self.current();
+                }
+                let a = match snapshot {
                     Ok(a) => a,
                     Err(e) if e == DENIED || e == LIMITED => return Err(e),
                     Err(e) => return Err(last_err.unwrap_or(e)),
@@ -1813,7 +1822,7 @@ impl Job {
                 },
             };
             let mut term_sent = false;
-            let result = stream_native(&t, &self.s, &mut term_sent);
+            let result = stream_native(&t, &self.s, &mut term_sent, i+1);
             match unsafe { play_stopping() } {
                 2 => return self.terminate_and_confirm(&selected, term_sent),
                 1 => return Err(CANCEL.into()),
@@ -1823,7 +1832,6 @@ impl Job {
                         if i == 2 || !retry_stream(&e) {
                             return Err(e);
                         }
-                        note(&e);
                         last_err = Some(e);
                     }
                 },

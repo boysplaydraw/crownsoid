@@ -645,8 +645,50 @@ pub fn add_remote_candidates(v:&Value, list:&mut Vec<IceCandidate>, depth:u8) {
     } else if let Some(arr)=v.as_array() {
         for item in arr {add_remote_candidates(item,list,depth-1);}
     } else if let Some(obj)=v.as_object() {
-        for key in ["candidate","candidates","iceCandidates","iceCandidate","data","result","items"] {
+        for key in ["candidate","candidates","iceCandidates","iceCandidate","ice_candidates","ice_candidate","data","result","items","answer"] {
             if let Some(child)=obj.get(key){add_remote_candidates(child,list,depth-1);}
+        }
+    }
+}
+
+// All gateway calls are synchronous on PS4. Space them out so UDP checks and
+// WebSocket traffic get a turn between requests, even when the gateway is slow.
+pub const ICE_TIMEOUT_MS: u32 = 25_000;
+#[derive(Debug, PartialEq)]
+pub enum IceAction { Poll, Publish(usize) }
+
+#[derive(Default)]
+pub struct IceExchange {
+    next_poll: u32,
+    next_http: u32,
+    published: usize,
+    failures: u8,
+    pub errors: u32,
+}
+impl IceExchange {
+    pub fn new(has_remote: bool) -> Self {
+        // Give the first check a chance to complete before a blocking HTTPS call.
+        Self { next_http: if has_remote { 180 } else { 0 }, ..Self::default() }
+    }
+    pub fn next(&self, elapsed: u32, local_count: usize) -> Option<IceAction> {
+        if elapsed < self.next_http || elapsed >= ICE_TIMEOUT_MS { return None; }
+        if elapsed >= self.next_poll { return Some(IceAction::Poll); }
+        (self.published < local_count * 2).then_some(IceAction::Publish(self.published))
+    }
+
+    pub fn completed(&mut self, action: IceAction, elapsed: u32, success: bool, has_remote: bool) {
+        self.next_http = elapsed + 180;
+        if !success { self.errors += 1; }
+        match action {
+            IceAction::Publish(_) => self.published += 1,
+            IceAction::Poll => {
+                self.failures = if success { 0 } else { (self.failures + 1).min(3) };
+                let delay = if !success { 500 << self.failures }
+                    else if !has_remote { 750 }
+                    else if elapsed < 5_000 { 1200 }
+                    else { 2500 };
+                self.next_poll = elapsed + delay;
+            }
         }
     }
 }
@@ -681,7 +723,17 @@ pub fn ice_packet(pkt:&[u8],local_pwd:&str,remote_pwd:&str,expected_user:&str)->
     None
 }
 
-pub fn parse_ice_servers(v: &Value) -> Vec<(String, u16)> {
+// Each attempt probes at most two service endpoints per protocol. Advance to
+// unused endpoints on reconnect without adding DNS work to the first attempt.
+fn select_servers<T>(out: &mut Vec<T>, attempt: u32) {
+    if !out.is_empty() {
+        let start = (attempt.saturating_sub(1) as usize * 2) % out.len();
+        out.rotate_left(start);
+        out.truncate(2);
+    }
+}
+
+pub fn parse_ice_servers(v: &Value, attempt: u32) -> Vec<(String, u16)> {
     fn walk(val: &Value, out: &mut Vec<(String, u16)>, depth: u8) {
         if depth == 0 || out.len() >= 12 {
             return;
@@ -724,7 +776,7 @@ pub fn parse_ice_servers(v: &Value) -> Vec<(String, u16)> {
     let mut out = Vec::new();
     walk(v, &mut out, 8);
     // Bound DNS work and reserve two of the four probes for fallback servers.
-    out.truncate(2);
+    select_servers(&mut out, attempt);
     for (h, p) in [("stun.l.google.com", 19302u16), ("stun2.l.google.com", 19302u16)] {
         if !out.iter().any(|(eh, ep)| eh.eq_ignore_ascii_case(h) && *ep == p) {
             out.push((h.into(), p));
@@ -760,7 +812,7 @@ pub struct TurnServer {
     pub credential: String,
 }
 
-pub fn parse_turn_servers(v: &Value) -> Vec<TurnServer> {
+pub fn parse_turn_servers(v: &Value, attempt: u32) -> Vec<TurnServer> {
     fn walk(val: &Value, user: &str, pass: &str, out: &mut Vec<TurnServer>, depth: u8) {
         if depth == 0 || out.len() >= 4 {
             return;
@@ -821,6 +873,7 @@ pub fn parse_turn_servers(v: &Value) -> Vec<TurnServer> {
     }
     let mut out = Vec::new();
     walk(v, "", "", &mut out, 8);
+    select_servers(&mut out, attempt);
     out
 }
 
@@ -1965,9 +2018,71 @@ mod tests {
     }
 
     #[test]
+    fn ice_keeps_polling_after_first_unreachable_candidate() {
+        let mut exchange = IceExchange::default();
+        let mut published = Vec::new();
+        let mut candidates = Vec::new();
+        let mut polls = 0;
+        for ms in (0..ICE_TIMEOUT_MS).step_by(10) {
+            let Some(action) = exchange.next(ms, 3) else { continue };
+            match action {
+                IceAction::Poll => {
+                    polls += 1;
+                    let reply = if ms < 16_000 {
+                        serde_json::json!({"answer":{"candidates":["candidate:1 1 UDP 123 192.0.2.2 8001 typ host"]}})
+                    } else {
+                        serde_json::json!({"data":{"ice_candidates":[{"candidate":"candidate:2 1 UDP 123 198.51.100.1 8002 typ relay"}]}})
+                    };
+                    add_remote_candidates(&reply, &mut candidates, 6);
+                }
+                IceAction::Publish(i) => published.push(i),
+            }
+            exchange.completed(action, ms, true, !candidates.is_empty());
+        }
+        assert_eq!(published, vec![0,1,2,3,4,5]);
+        assert!((5..=16).contains(&polls));
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[1].typ, "relay");
+        assert_eq!(exchange.next(ICE_TIMEOUT_MS, 3), None);
+    }
+
+    #[test]
+    fn ice_paces_slow_requests_and_recovers_from_poll_errors() {
+        let mut exchange = IceExchange::default();
+        assert_eq!(exchange.next(0, 3), Some(IceAction::Poll));
+        exchange.completed(IceAction::Poll, 2500, false, false);
+        assert_eq!(exchange.next(2501, 3), None);
+        assert_eq!(exchange.next(2680, 3), Some(IceAction::Publish(0)));
+        assert_eq!(exchange.next(3500, 3), Some(IceAction::Poll));
+        exchange.completed(IceAction::Poll, 3600, false, false);
+        assert_eq!(exchange.next(5599, 0), None);
+        assert_eq!(exchange.next(5600, 0), Some(IceAction::Poll));
+        exchange.completed(IceAction::Poll, 5650, true, false);
+        assert_eq!(exchange.next(6400, 0), Some(IceAction::Poll));
+        assert_eq!(exchange.errors, 2);
+    }
+
+    #[test]
+    fn ice_retry_uses_remaining_service_servers() {
+        let list=serde_json::json!({"iceServers":[
+            {"urls":["stun:a","stun:b","stun:c","stun:d"]},
+            {"username":"user","credential":"test-only","urls":[
+                "turn:a","turn:b","turn:c","turn:d","turn:e?transport=tcp"]}
+        ]});
+        assert_eq!(parse_ice_servers(&list, 1)[0].0,"a");
+        assert_eq!(parse_ice_servers(&list, 2)[0].0,"c");
+        assert_eq!(parse_turn_servers(&list, 1)[1].host,"b");
+        assert_eq!(parse_turn_servers(&list, 2)[1].host,"d");
+        assert_eq!(parse_turn_servers(&list, 3)[0].host,"a");
+        assert!(parse_turn_servers(&Value::Null, 2).is_empty());
+        assert_eq!(IceExchange::new(true).next(0, 3), None);
+        assert_eq!(IceExchange::new(false).next(0, 3), Some(IceAction::Poll));
+    }
+
+    #[test]
     fn ice_discovery_and_peer_checks_are_separate(){
         let hosts=parse_ice_servers(&serde_json::json!({"data":{"iceServers":[
-            {"urls":["stuns:secure.example","stun:a","stun:b","stun:c","stun:d"]}]}}));
+            {"urls":["stuns:secure.example","stun:a","stun:b","stun:c","stun:d"]}]}}),1);
         assert_eq!(hosts.len(),4);
         assert_eq!(hosts[2].0,"stun.l.google.com");
         assert_eq!(hosts[3].0,"stun2.l.google.com");
@@ -2019,7 +2134,7 @@ mod tests {
 
         let servers = parse_ice_servers(&serde_json::json!([
             {"urls": "STUN://stun.example.org:3478/"}
-        ]));
+        ]), 1);
         assert!(servers.iter().any(|(h, p)| h == "stun.example.org" && *p == 3478));
         assert!(servers.iter().any(|(h, p)| h == "stun.l.google.com" && *p == 19302));
     }

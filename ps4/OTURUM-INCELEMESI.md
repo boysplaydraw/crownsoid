@@ -47,3 +47,27 @@ v01.27 kullanıcı denetimini sıkılaştırıyor. Mevcut kayıtları silmiyor v
 | HTTP 429 | İstemcinin beş dakikalık bekleme süresini tamamlayın. |
 | WS 1008 | Karşı taraf kontrol kanalını ilke nedeniyle kapattı. Sayısal kod özel nedeni belirtmez. |
 | Yerel kod -12, -13, -14, -15, -16 veya -17 | Sırasıyla bağlantı nesnesi oluşturma, istek oluşturma, başlık ekleme, gönderme, durum okuma veya gövde okuma aşaması. |
+
+## v01.28 ile ICE zaman aşımı kontrolü
+
+`[5/5] ICE zaman aşımı` görüldüğünde yayın sunucusu WebRTC teklifini yanıtlamış, ancak PS4 henüz doğrulanmış bir medya bağlantısı kuramamıştır. Ses çözücü bu aşamadan sonra başlatılır. STUN ve TURN değerleri sayaçtır. Tek başına sıfır değeri hesap engeli veya sunucu arızası göstermez.
+
+v01.27 ilk uzak adresi aldıktan sonra en fazla dört kez daha adres sorguluyordu. v01.28, ilk adres çalışmadığında 25 saniyelik kontrol süresi boyunca yeni adresleri sorgulamaya devam eder. İstemci UDP paketlerini işlerken ağ geçidiyle adres alışverişini de sürdürür. Uygun alternatifler varsa yeni denemelerde diğer STUN ve TURN sunucularına geçer. PS4 istemcisi halen IPv4 ve UDP kullanır.
+
+Yayın bağlantısı ilk deneme dahil en fazla üç kez denenir. Tekrar için aynı oyunun aynı oturumunun açık olduğu doğrulanmalıdır. Liste boş dönerse bir kez daha kontrol edilir. Hata ekranındaki deneme sayısı bu yüzden üçten küçük olabilir. Yeniden bağlantı döngüsü yeni oyun oluşturmaz ve uzak oyunu sonlandırma komutu göndermez.
+
+Son hata ICE zaman aşımıysa sayaçlar Çarpı veya Daire ile kapatılana kadar ekranda kalır.
+
+| Gösterge | Anlamı |
+| --- | --- |
+| Yerel / STUN | Toplam yerel bağlantı adayı ve bunlar içinde dış adresi STUN ile belirlenenlerin sayısı |
+| TURN | Alınan aktarma adresi sayısı / o deneme için seçilen uygun UDP aktarma sunucusu sayısı |
+| Uzak | Yayın sunucusundan alınan farklı kullanılabilir IPv4/UDP adres ve port çiftlerinin sayısı |
+| UDP giden / Gelen | Soketin göndermeyi kabul ettiği ICE kontrol paketi sayısı ve bu aşamada okunan tüm UDP paketleri. Gelen paketlerin tümü geçerli ICE yanıtı olmayabilir. |
+| Hata / Aday hatası | UDP kontrolü sırasında gönderme veya okuma hataları ve ağ geçidinde aday alışverişi sırasında oluşan hatalar |
+
+Uzak sıfırsa önce adres alışverişine bakın. Uzak ve UDP giden sıfırdan büyük, Gelen sıfırsa farklı bir ağda tek bir karşılaştırma denemesi yapın. Aynı hata devam ederse yalnızca bu sayaçları ve sürüm numarasını paylaşın.
+
+v01.28 için bilgisayarda 40 test ve 28 PKG denetimi geçti. Yeni testlerde 16. saniyeden sonra gelen uzak adres, yavaş istekler ve yeniden bağlanırken alternatif sunucu seçimi sınandı. Gerçek konsol bağlantısı henüz sınanmadı.
+
+`target/ps4/Crownsoid-PS4-01.28.pkg` dosyasının SHA-256 değeri `42d643418e0fbe13529ae08ac7c5eb0284b7abe6845f81306e50cfa04e652fbf`.

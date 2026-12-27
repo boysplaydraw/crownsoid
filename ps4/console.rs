@@ -143,6 +143,7 @@ struct State {
     picker: Option<u8>,
     picker_idx: usize,
     diag_lines: Vec<String>,
+    ice_error: Option<String>,
     ping_hosts: Vec<(String, String)>,
     ping_results: Vec<PingResult>,
     ping_status: String,
@@ -219,6 +220,7 @@ impl Default for State {
             picker: None,
             picker_idx: 0,
             diag_lines: Vec::new(),
+            ice_error: None,
             ping_hosts: Vec::new(),
             ping_results: Vec::new(),
             ping_status: String::from("Henüz ölçülmedi"),
@@ -244,6 +246,7 @@ impl Default for State {
             changelog: vec![ChangelogEntry {
                 tag: String::from("v0.1.21"),
                 lines: vec![
+                    String::from("• PS4 v01.28 geç gelen ICE adresleri ve bağlantı hatası ekranı"),
                     String::from("• PS4 v01.27 hesap yenileme, çoklu cihaz ve bağlantı hata kodu düzeltmeleri"),
                     String::from("• Gerçek Boosteroid abonelik planı ve geçerlilik tarihi düzeltmesi (/payments/subscriptions/active)"),
                     String::from("• macOS DMG içinde gömülü libdatachannel v0.25.0 ve FFmpeg 7.1.1 (Homebrew gerekmez)"),
@@ -617,11 +620,17 @@ impl State {
             self.session.hud = hud;
             self.active = self.session.last.clone();
             self.saved = save(Some(&self.session));
-            self.note(&job.result);
+            if let Some((title, details)) = job.result.split_once('\n') {
+                self.note(title);
+                for line in details.lines() { self.push_diag(line); }
+                self.ice_error = Some(job.result);
+            } else {
+                self.note(&job.result);
+            }
             // One refresh is enough. Do not immediately repeat an authentication failure.
             self.sync_active = false;
             self.last_active_sync = now();
-            self.blocked = job.result == DENIED || job.result.contains("HTTP 403");
+            self.blocked = self.status == DENIED || self.status.contains("HTTP 403");
             if self.connected() && !self.blocked && !cloud::API_LIMIT.active(now()) {
                 self.queued = Some(Request::Active);
             }
@@ -870,7 +879,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.27)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.28)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -1251,6 +1260,10 @@ impl State {
         if self.playing { return self.stream_key(k); }
         if k == 100 { return false; }
         self.redraw = true;
+        if self.ice_error.is_some() {
+            if matches!(k, 0 | 1) { self.ice_error = None; }
+            return true;
+        }
         if !self.connected() {
             if self.restore_error.is_some() {
                 match k {
@@ -2048,7 +2061,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.27)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.28)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -2081,7 +2094,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.27"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.28"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2539,7 +2552,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.27");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.28");
     }
 
     fn draw(&self) {
@@ -2686,6 +2699,17 @@ impl State {
 
         if !self.status.is_empty() && !self.search_open && self.picker.is_none() {
             text(MAIN_X, 928, 24, false, MAIN_W, WARN, &self.status);
+        }
+        if let Some(error) = &self.ice_error {
+            rbox(0, 0, 1920, 1080, 0, 0x050a12, 185);
+            rbox(290, 322, 1340, 436, 26, CARD, 255);
+            rborder(290, 322, 1340, 436, 26, BORDER, 255);
+            text_center(960, 377, 38, true, FG, "Yayın bağlantısı kurulamadı");
+            for (i, line) in error.lines().take(3).enumerate() {
+                text_center(960, 465 + i as i32 * 55, if i == 0 { 30 } else { 26 },
+                    i == 0, if i == 0 { WARN } else { FG }, line);
+            }
+            text_center(960, 671, 24, true, MINT, "Çarpı veya Daire ile geri dön");
         }
         unsafe { present() }
     }
