@@ -352,7 +352,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     private var _started = false
     private var _exchanging = false
     private var _commandId = 0
-    private var _connected = false
+    private var connectedFlag = false
     private var seenCandidates = Set<String>()
     private var _pendingLocal: [RTCIceCandidate] = []
     private var pollTimer: DispatchSourceTimer?
@@ -360,7 +360,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
 
     private var isClosed: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _closed }
     private var isExchanging: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _exchanging }
-    private var isConnectedInternal: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _connected }
+    private var isConnectedInternal: Bool { stateLock.lock(); defer { stateLock.unlock() }; return connectedFlag }
     private func nextCommandId() -> Int {
         stateLock.lock(); defer { stateLock.unlock() }
         let id = _commandId
@@ -778,8 +778,8 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     private func markConnected() {
         let shouldMark: Bool = {
             stateLock.lock(); defer { stateLock.unlock() }
-            if _connected || _closed { return false }
-            _connected = true
+            if connectedFlag || _closed { return false }
+            connectedFlag = true
             _exchanging = false
             return true
         }()
@@ -888,7 +888,7 @@ extension StreamManager: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         let shouldSend: Bool = {
             stateLock.lock(); defer { stateLock.unlock() }
-            if _closed || _connected { return false }
+            if _closed || connectedFlag { return false }
             if _exchanging { return true }
             _pendingLocal.append(candidate)
             return false
