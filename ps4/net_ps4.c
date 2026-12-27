@@ -246,19 +246,22 @@ static int valid_gw_host(const char *host) {
     size_t slen = strlen(suffix);
     if (len <= slen || strcasecmp(host + len - slen, suffix) != 0) return 0;
     int dot_prev = 1;
+    unsigned char prev = 0;
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)host[i];
         if (c == '.') {
-            if (dot_prev) return 0;
+            if (dot_prev || prev == '-') return 0;
             dot_prev = 1;
         } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                    (c >= '0' && c <= '9') || c == '-') {
+            if (dot_prev && c == '-') return 0;
             dot_prev = 0;
         } else {
             return 0;
         }
+        prev = c;
     }
-    return !dot_prev;
+    return !dot_prev && prev != '-';
 }
 
 /* Thread-safe synchronous HTTPS request strictly limited to *.boosteroid.com/webrtc/api/.
@@ -270,7 +273,12 @@ int gw_http_request_timeout(const char *host, const char *path, const char *body
     *out_len = 0;
     if (timeout_ms < 1500) timeout_ms = 1500;
     if (timeout_ms > 15000) timeout_ms = 15000;
-    if (strncmp(path, "/webrtc/api/", 12) != 0 || strlen(path) > 1024) return -1;
+    size_t plen = strlen(path);
+    if (plen < 12 || plen > 1024 || strncmp(path, "/webrtc/api/", 12) != 0 || strstr(path, "..") != NULL) return -1;
+    for (size_t i = 0; i < plen; i++) {
+        unsigned char ch = (unsigned char)path[i];
+        if (ch <= 0x20 || ch == 0x7f) return -1;
+    }
     char clean_host[260] = {0};
     const char *colon = strchr(host, ':');
     size_t hlen = colon ? (size_t)(colon - host) : strlen(host);

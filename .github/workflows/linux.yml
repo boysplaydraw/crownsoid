@@ -96,6 +96,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           ls -la release-assets
           (cd release-assets && sha256sum Crownsoid-* > SHA256SUMS-linux.txt)
@@ -104,7 +105,7 @@ jobs:
             gh release upload "$RELEASE_TAG" release-assets/* --clobber -R "$REPO"
           else
             gh release create "$RELEASE_TAG" release-assets/* -R "$REPO" \
-              --target "${{ github.ref_name }}" \
+              --target "$REF_NAME" \
               --title "Crownsoid $RELEASE_TAG" \
               --notes "Crownsoid $RELEASE_TAG Linux packages (x64 & arm64: AppImage, deb, rpm, flatpak)."
           fi

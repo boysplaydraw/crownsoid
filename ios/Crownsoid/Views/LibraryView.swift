@@ -29,8 +29,8 @@ struct LibraryView: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                if app.isSignedIn {
-                    ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if app.isSignedIn {
                         Button {
                             Task { await app.loadLibrary(tab: tab, force: true) }
                         } label: {
@@ -139,7 +139,7 @@ struct LibraryView: View {
                     .progressViewStyle(CircularProgressViewStyle(tint: Theme.mint))
                     .foregroundColor(Theme.sub)
                 Spacer()
-            } else if let err = app.libraryError[tab], rawGames.isEmpty {
+            } else if let err = app.libraryError[tab] ?? nil, rawGames.isEmpty {
                 Spacer()
                 VStack(spacing: 12) {
                     Text(err)

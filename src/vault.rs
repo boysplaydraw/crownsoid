@@ -335,18 +335,72 @@ mod platform {
     fn vault_path(name: &str) -> io::Result<PathBuf> {
         Ok(vault_dir()?.join(name))
     }
+    fn process_uid() -> String {
+        if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            if let Some(line) = status.lines().find(|l| l.starts_with("Uid:")) {
+                if let Some(real_uid) = line.split_whitespace().nth(1) {
+                    return real_uid.to_owned();
+                }
+            }
+        }
+        std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default()
+    }
+    fn load_or_create_salt() -> io::Result<[u8; 32]> {
+        let dir = vault_dir()?;
+        let path = dir.join(".vault.key");
+        if path.is_file() {
+            let bytes = fs::read(&path)?;
+            if bytes.len() == 32 {
+                let mut salt = [0u8; 32];
+                salt.copy_from_slice(&bytes);
+                return Ok(salt);
+            }
+        }
+        fs::create_dir_all(&dir)?;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        let mut salt = [0u8; 32];
+        fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+        let temp = dir.join(format!(".vault.key.{}.tmp", std::process::id()));
+        let res = (|| -> io::Result<()> {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&temp)?;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+            f.write_all(&salt)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&temp, &path)?;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        res.map(|()| salt)
+    }
     fn machine_key() -> io::Result<[u8; 32]> {
-        let machine_id = fs::read_to_string("/etc/machine-id")
+        let mut machine_id = fs::read_to_string("/etc/machine-id")
             .or_else(|_| fs::read_to_string("/var/lib/dbus/machine-id"))
             .unwrap_or_default();
+        if machine_id.trim().is_empty() {
+            let salt = load_or_create_salt()?;
+            let mut hex = String::with_capacity(64);
+            for b in salt {
+                use std::fmt::Write;
+                let _ = write!(hex, "{b:02x}");
+            }
+            machine_id = hex;
+        }
         let home = std::env::var("HOME").unwrap_or_default();
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default();
+        let uid = process_uid();
         Ok(fallback_crypto::derive_key(
             machine_id.trim().as_bytes(),
             home.as_bytes(),
-            user.as_bytes(),
+            uid.as_bytes(),
         ))
     }
     fn random_nonce() -> io::Result<[u8; 16]> {

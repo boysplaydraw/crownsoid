@@ -30,6 +30,10 @@ final class InputController: ObservableObject {
     private var keyBusy = false
     private var observers: [NSObjectProtocol] = []
 
+    deinit {
+        mouseTimer?.invalidate()
+    }
+
     nonisolated static func mouseStickDelta(_ axis: Float) -> Float {
         guard axis != 0 else { return 0 }
         let mag = min(1.0, abs(axis))
@@ -138,8 +142,44 @@ final class InputController: ObservableObject {
         observers.append(nc.addObserver(forName: .GCControllerDidDisconnect, object: nil, queue: .main) { [weak self] _ in
             self?.scanControllers()
         })
+        observers.append(nc.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+            self?.bindPhysicalKeyboard()
+        })
+        bindPhysicalKeyboard()
         scanControllers()
         ensurePadConnected()
+    }
+
+    private func bindPhysicalKeyboard() {
+        guard let keyboard = GCKeyboard.coalesced?.keyboardInput else { return }
+        keyboard.keyChangedHandler = { [weak self] _, _, keyCode, pressed in
+            guard let vk = Self.hidToVk(keyCode) else { return }
+            Task { @MainActor in
+                self?.sendVirtualKey(vk, down: pressed)
+            }
+        }
+    }
+
+    nonisolated static func hidToVk(_ code: GCKeyCode) -> Int? {
+        switch code {
+        case .keyA: return 65; case .keyB: return 66; case .keyC: return 67; case .keyD: return 68
+        case .keyE: return 69; case .keyF: return 70; case .keyG: return 71; case .keyH: return 72
+        case .keyI: return 73; case .keyJ: return 74; case .keyK: return 75; case .keyL: return 76
+        case .keyM: return 77; case .keyN: return 78; case .keyO: return 79; case .keyP: return 80
+        case .keyQ: return 81; case .keyR: return 82; case .keyS: return 83; case .keyT: return 84
+        case .keyU: return 85; case .keyV: return 86; case .keyW: return 87; case .keyX: return 88
+        case .keyY: return 89; case .keyZ: return 90
+        case .one: return 49; case .two: return 50; case .three: return 51; case .four: return 52
+        case .five: return 53; case .six: return 54; case .seven: return 55; case .eight: return 56
+        case .nine: return 57; case .zero: return 48
+        case .returnOrEnter: return 13; case .escape: return 27; case .deleteOrBackspace: return 8
+        case .tab: return 9; case .spacebar: return 32
+        case .upArrow: return 38; case .downArrow: return 40; case .leftArrow: return 37; case .rightArrow: return 39
+        case .leftShift: return 160; case .rightShift: return 161
+        case .leftControl: return 162; case .rightControl: return 163
+        case .leftAlt: return 164; case .rightAlt: return 165
+        default: return nil
+        }
     }
 
     func detach() {

@@ -118,6 +118,7 @@ final class Cloud {
         if(auth.matches("[\\w-]+\\.[\\w-]+\\.[\\w-]+"))auth="Bearer "+auth;
         String refresh=field(d,"refresh_token"),extra=field(d,"user_data","authorization_data","boosteroid_auth");
         if(extra.isEmpty())extra=field(object(d).opt("user_data"),"boosteroid_auth","boosteroidAuth","authorization_data","authorizationData");
+        if(extra.indexOf('\r')>=0 || extra.indexOf('\n')>=0)throw new Problem("Oturum verisi geçersiz.");
         JSONObject next=obj("auth",auth,"extra",extra.isEmpty()?field(previous,"extra"):extra,
             "refresh",refresh.isEmpty()?field(previous,"refresh"):refresh);
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");

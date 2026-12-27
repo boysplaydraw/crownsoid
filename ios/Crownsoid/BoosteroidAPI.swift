@@ -330,6 +330,40 @@ enum BoosteroidParser {
         return nil
     }
 
+    static func isBoosteroidHost(_ raw: String) -> Bool {
+        let hostOnly = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .components(separatedBy: ":").first ?? ""
+        if hostOnly.isEmpty || hostOnly.count > 253 || !hostOnly.hasSuffix(".boosteroid.com") || hostOnly.contains("..") {
+            return false
+        }
+        return hostOnly.split(separator: ".").allSatisfy { label in
+            !label.isEmpty && !label.hasPrefix("-") && !label.hasSuffix("-") &&
+            label.unicodeScalars.allSatisfy {
+                ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) || $0.value == 45
+            }
+        }
+    }
+
+    static func isPublicHTTPSHost(_ raw: String) -> Bool {
+        let h = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if h.isEmpty || h.count > 253 || !h.contains(".") || h.contains("..") || h.contains(":") {
+            return false
+        }
+        if h == "localhost" || h.hasSuffix(".localhost") || h.hasSuffix(".local") || h.hasSuffix(".internal") {
+            return false
+        }
+        if h.unicodeScalars.allSatisfy({ ($0.value >= 48 && $0.value <= 57) || $0.value == 46 }) {
+            return false
+        }
+        return h.split(separator: ".").allSatisfy { label in
+            !label.isEmpty && !label.hasPrefix("-") && !label.hasSuffix("-") &&
+            label.unicodeScalars.allSatisfy {
+                ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) || $0.value == 45
+            }
+        }
+    }
+
     private static func extractURL(from value: Any?, depth: Int) -> URL? {
         guard depth > 0, let value else { return nil }
         if let raw = value as? String {
@@ -340,8 +374,10 @@ enum BoosteroidParser {
             else if s.hasPrefix("/") { normalized = "\(host)\(s)" }
             else { normalized = s }
             guard normalized.hasPrefix("https://"),
+                  normalized.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7f }),
                   let url = URL(string: normalized),
-                  let h = url.host, !h.isEmpty else { return nil }
+                  url.user == nil,
+                  let h = url.host, isPublicHTTPSHost(h) else { return nil }
             return url
         }
         if let arr = value as? [Any] {
@@ -452,11 +488,42 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+private actor TokenRefreshCoordinator {
+    private var inFlight: Task<SessionTokens, Error>?
+
+    func refresh(
+        failedToken: SessionTokens,
+        api: BoosteroidAPI
+    ) async throws -> SessionTokens {
+        if let current = api.currentTokens, current.authorization != failedToken.authorization {
+            return current
+        }
+        if let task = inFlight {
+            return try await task.value
+        }
+        guard let refreshToken = failedToken.refreshToken, !refreshToken.isEmpty else {
+            throw BoosteroidError.loginRequired
+        }
+        let task = Task<SessionTokens, Error> {
+            let rBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refreshToken])
+            let (rStatus, rJson, _) = try await api.rawCloud(path: "/api/v1/auth/refresh-token", method: "POST", body: rBody)
+            guard rStatus == 200 else { throw BoosteroidError.loginRequired }
+            let next = try BoosteroidParser.parseTokens(from: rJson, previous: failedToken)
+            api.setTokens(next)
+            return next
+        }
+        inFlight = task
+        defer { inFlight = nil }
+        return try await task.value
+    }
+}
+
 final class BoosteroidAPI {
     static let shared = BoosteroidAPI()
 
     let session: URLSession
     private let redirectDelegate = NoRedirectDelegate()
+    private let refreshCoordinator = TokenRefreshCoordinator()
     private var tokens: SessionTokens?
     private var collectionIds: [Int: Int64] = [:]
     private let tokenQueue = DispatchQueue(label: "dev.crownsoid.tokens")
@@ -564,14 +631,7 @@ final class BoosteroidAPI {
         guard var auth = currentTokens else { throw BoosteroidError.loginRequired }
         var (status, json, _) = try await rawCloud(path: path, method: method, body: body, withAuth: auth)
         if isUnauthenticated(status: status, json: json) {
-            guard let refresh = auth.refreshToken, !refresh.isEmpty else {
-                throw BoosteroidError.loginRequired
-            }
-            let rBody = try JSONSerialization.data(withJSONObject: ["refresh_token": refresh])
-            let (rStatus, rJson, _) = try await rawCloud(path: "/api/v1/auth/refresh-token", method: "POST", body: rBody)
-            guard rStatus == 200 else { throw BoosteroidError.loginRequired }
-            auth = try BoosteroidParser.parseTokens(from: rJson, previous: auth)
-            setTokens(auth)
+            auth = try await refreshCoordinator.refresh(failedToken: auth, api: self)
             (status, json, _) = try await rawCloud(path: path, method: method, body: body, withAuth: auth)
             if isUnauthenticated(status: status, json: json) {
                 throw BoosteroidError.loginRequired
@@ -686,7 +746,7 @@ final class BoosteroidAPI {
                     .replacingOccurrences(of: "^(https|wss|http|ws)://", with: "", options: .regularExpression)
                     .components(separatedBy: "/").first ?? ""
                 let name = h.components(separatedBy: ":").first ?? ""
-                if name != "cloud.boosteroid.com" && name.hasSuffix(".boosteroid.com") && !hosts.contains(h) {
+                if name != "cloud.boosteroid.com" && BoosteroidParser.isBoosteroidHost(name) && !hosts.contains(h) {
                     hosts.append(h)
                 }
             } else if let arr = val as? [Any] {
@@ -705,16 +765,22 @@ final class BoosteroidAPI {
 final class CoverImageLoader {
     static let shared = CoverImageLoader()
     private let cache = NSCache<NSString, UIImage>()
+    private let redirectDelegate = NoRedirectDelegate()
     private let session: URLSession
 
     init() {
         cache.countLimit = 120
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 10
-        self.session = URLSession(configuration: cfg)
+        cfg.httpShouldSetCookies = false
+        self.session = URLSession(configuration: cfg, delegate: redirectDelegate, delegateQueue: nil)
     }
 
     func image(for url: URL) async -> UIImage? {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              let host = url.host,
+              BoosteroidParser.isPublicHTTPSHost(host) else { return nil }
         let key = url.absoluteString as NSString
         if let cached = cache.object(forKey: key) { return cached }
         var req = URLRequest(url: url)
@@ -756,12 +822,13 @@ final class SpeedTester: ObservableObject {
                 }
                 var measured: [GatewayPing] = []
                 for host in targets {
-                    guard let url = URL(string: "https://\(host)/") else { continue }
+                    guard BoosteroidParser.isBoosteroidHost(host),
+                          let url = URL(string: "https://\(host)/") else { continue }
                     let start = CFAbsoluteTimeGetCurrent()
                     var req = URLRequest(url: url)
                     req.httpMethod = "HEAD"
                     req.timeoutInterval = 3.5
-                    _ = try? await URLSession.shared.data(for: req)
+                    _ = try? await BoosteroidAPI.shared.session.data(for: req)
                     let ms = max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
                     measured.append(GatewayPing(host: host, ms: ms))
                 }
@@ -833,6 +900,21 @@ final class ReleaseUpdater: ObservableObject {
         return out
     }
 
+    nonisolated static func isAllowedDownloadURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              let host = url.host?.lowercased(),
+              url.absoluteString.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value != 0x7f }) else {
+            return false
+        }
+        return [
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
+        ].contains(host)
+    }
+
     nonisolated static func parseReleases(_ data: Data, currentVersion: String) -> (ReleaseEntry?, [ReleaseEntry]) {
         guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
             return (nil, [])
@@ -843,7 +925,7 @@ final class ReleaseUpdater: ObservableObject {
             guard let tag = item["tag_name"] as? String,
                   let ver = parseVersion(tag),
                   let htmlStr = item["html_url"] as? String,
-                  htmlStr.hasPrefix("https://github.com/boysplaydraw/crownsoid"),
+                  htmlStr == "https://github.com/boysplaydraw/crownsoid" || htmlStr.hasPrefix("https://github.com/boysplaydraw/crownsoid/"),
                   let htmlURL = URL(string: htmlStr) else { continue }
             var ipaURL: URL?
             var ipaSize: Int64 = 0
@@ -851,7 +933,7 @@ final class ReleaseUpdater: ObservableObject {
                 for a in assets {
                     let name = (a["name"] as? String ?? "").lowercased()
                     let dl = a["browser_download_url"] as? String ?? ""
-                    if name.hasSuffix(".ipa"), dl.hasPrefix("https://"), let u = URL(string: dl) {
+                    if name.hasSuffix(".ipa"), let u = URL(string: dl), isAllowedDownloadURL(u) {
                         ipaURL = u
                         ipaSize = (a["size"] as? NSNumber)?.int64Value ?? 0
                         break

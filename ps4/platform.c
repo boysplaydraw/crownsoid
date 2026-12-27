@@ -98,9 +98,33 @@ static int is_valid_boosteroid_host(const char *h) {
         if(a>='A'&&a<='Z')a=(unsigned char)(a+32);
         if(a!=b)return 0;
     }
+    int dot_prev=1;
+    unsigned char prev=0;
     for(size_t i=0;i<len;i++){
         unsigned char c=(unsigned char)h[i];
-        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.'))return 0;
+        if(c=='.'){
+            if(dot_prev || prev=='-')return 0;
+            dot_prev=1;
+        }else if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'){
+            if(dot_prev && c=='-')return 0;
+            dot_prev=0;
+        }else{
+            return 0;
+        }
+        prev=c;
+    }
+    return !dot_prev && prev!='-';
+}
+
+static int is_safe_api_path(const char *path, const char *prefix, size_t max_len) {
+    if(!path || !prefix)return 0;
+    size_t plen=strlen(prefix);
+    size_t len=strlen(path);
+    if(len<plen || len>max_len || strncmp(path,prefix,plen)!=0)return 0;
+    if(strstr(path,"..")!=NULL)return 0;
+    for(size_t i=0;i<len;i++){
+        unsigned char c=(unsigned char)path[i];
+        if(c<=0x20 || c==0x7f)return 0;
     }
     return 1;
 }
@@ -170,7 +194,7 @@ static void run_ui_http_once(void) {
     int t=-1,c=-1,r=-1,code=0;
     job.code=job.len=0;
     if(http<0)goto finish;
-    const char *ua=job.github?"Crownsoid-PS4/0.1.15":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
+    const char *ua=job.github?"Crownsoid-PS4/0.1.21":"Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)";
     t=sceHttpCreateTemplate(http,ua,ORBIS_HTTP_VERSION_1_1,0);
     if(t<0)goto finish;
     // Keep system TLS verification enabled, and never forward account headers.
@@ -238,7 +262,7 @@ static int worker_loop(void *unused) {
 int begin_request(const char *path,const char *auth,const char *extra,const char *body) {
     if(http<0)return -1;
     if(SDL_AtomicGet(&job.busy) || SDL_AtomicGet(&job.done))return -2;
-    if(!path || strncmp(path,"/api/",5) || strlen(path)>900)return -3;
+    if(!is_safe_api_path(path,"/api/",900))return -3;
     if(strlen(auth)>=sizeof job.authorization || strlen(extra)>=sizeof job.extra
         || strlen(body)>=sizeof job.body || strpbrk(auth,"\r\n") || strpbrk(extra,"\r\n"))return -4;
     if(!job.thread){
@@ -315,7 +339,7 @@ int api_http_request(const char *path,const char *auth,const char *extra,const c
                      unsigned char *out_buf,int out_cap,int *out_len) {
     if(http<0 || !path || !out_buf || out_cap<=0 || !out_len)return -1;
     *out_len=0;
-    if(strncmp(path,"/api/",5) || strlen(path)>900)return -2;
+    if(!is_safe_api_path(path,"/api/",900))return -2;
     const char *a=auth?auth:"";
     const char *e=extra?extra:"";
     const char *b=body?body:"";

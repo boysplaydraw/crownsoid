@@ -360,7 +360,10 @@ enum LaunchManager {
         }
         progress("Oturum adresi alınıyor…")
         if let query = sig.query, !query.isEmpty {
-            let host = sig.host ?? (try? await api.fetchGateways())?.first ?? ""
+            var host = sig.host ?? ""
+            if host.isEmpty {
+                host = (try? await api.fetchGateways())?.first ?? ""
+            }
             if !host.isEmpty {
                 KeychainVault.saveResume(gameId: appId, sessionId: sessionId)
                 return StreamTicket(appId: appId, sid: sessionId, host: host, query: query)

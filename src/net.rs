@@ -89,21 +89,30 @@ struct Request {
     _connection: Handle,
     _session: Handle,
 }
+fn is_valid_hostname(name: &str) -> bool {
+    if name.is_empty() || name.len() > 253 || name.contains("..") {
+        return false;
+    }
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 #[cfg(windows)]
 fn open(host: &str, path: &str, headers: &str, body: Option<&str>, ws: bool) -> Result<Request> {
-    if !path.starts_with('/') || path.len() > 32768 || path.chars().any(char::is_control) {
+    if !path.starts_with('/') || path.len() > 32768 || path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
         return Err("Geçersiz bağlantı adresi.");
     }
     let (name, port) = match host.split_once(':') {
         Some((h, p)) => (h, p.parse().map_err(|_| NET)?),
         None => (host, 443),
     };
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
-        || port == 0
-    {
+    if !is_valid_hostname(name) || port == 0 {
         return Err(NET);
     }
     let verb = if body.is_some() { "POST" } else { "GET" };
@@ -431,7 +440,11 @@ mod ws_proto {
             return Err("API yanıtı çok büyük.");
         }
         let mask_len = if masked { 4 } else { 0 };
-        if buf.len() < pos + mask_len + len {
+        let end = pos
+            .checked_add(mask_len)
+            .and_then(|v| v.checked_add(len))
+            .ok_or("API yanıtı çok büyük.")?;
+        if buf.len() < end {
             return Ok(None);
         }
         let mask = if masked {
@@ -457,19 +470,14 @@ mod ws_proto {
 
     #[cfg(unix)]
     pub fn validate_target(host: &str, path: &str) -> Result<(String, u16)> {
-        if !path.starts_with('/') || path.len() > 32768 || path.chars().any(char::is_control) {
+        if !path.starts_with('/') || path.len() > 32768 || path.bytes().any(|b| b <= 0x20 || b == 0x7f) {
             return Err("Geçersiz bağlantı adresi.");
         }
         let (name, port) = match host.split_once(':') {
             Some((h, p)) => (h, p.parse::<u16>().map_err(|_| super::NET)?),
             None => (host, 443),
         };
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
-            || port == 0
-        {
+        if !super::is_valid_hostname(name) || port == 0 {
             return Err(super::NET);
         }
         Ok((name.to_owned(), port))
@@ -477,6 +485,11 @@ mod ws_proto {
 
     #[test]
     fn rfc6455_accept_key_and_frame_roundtrip() {
+        assert!(super::is_valid_hostname("cloud.boosteroid.com"));
+        assert!(!super::is_valid_hostname("bad..boosteroid.com"));
+        assert!(!super::is_valid_hostname("-bad.boosteroid.com"));
+        assert!(!super::is_valid_hostname("bad-.boosteroid.com"));
+        assert!(!super::is_valid_hostname(""));
         assert_eq!(
             accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
@@ -522,7 +535,7 @@ mod unix_impl {
             match c {
                 '\\' => out.push_str("\\\\"),
                 '"' => out.push_str("\\\""),
-                '\n' | '\r' => (),
+                c if (c as u32) < 0x20 || c == '\x7f' => (),
                 _ => out.push(c),
             }
         }
@@ -636,7 +649,7 @@ mod unix_impl {
             None,
             4 * 1024 * 1024,
             Some("image/jpeg,image/png,image/webp,*/*;q=0.8"),
-            true,
+            false,
         )?;
         if status != 200 {
             return Err(NET);
@@ -1216,7 +1229,12 @@ mod unix_impl {
                     if ws_buf.len() > LIMIT * 2 {
                         break;
                     }
-                    while let Ok(Some(frame)) = ws_proto::decode_frame(&mut ws_buf, LIMIT) {
+                    loop {
+                        let frame = match ws_proto::decode_frame(&mut ws_buf, LIMIT) {
+                            Ok(Some(f)) => f,
+                            Ok(None) => break,
+                            Err(_) => return,
+                        };
                         match frame.opcode {
                             0x8 => return,
                             0x9 => {

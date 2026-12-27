@@ -65,14 +65,37 @@ fn value(o: &JsonValue, depth: u8) -> Option<String> {
     .iter()
     .find_map(|k| value(&o[*k], depth + 1))
 }
+fn is_public_cover_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if h.is_empty() || h.len() > 253 || !h.contains('.') || h.contains("..") {
+        return false;
+    }
+    if h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return false;
+    }
+    // Reject bare IPv4 literals (including loopback, private, link-local metadata).
+    if h.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return false;
+    }
+    h.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
 fn parts(url: &str) -> Option<(&str, &str)> {
     let s = url.strip_prefix("https://")?;
     let (host, path) = s.split_at(s.find('/')?);
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))
-        || path.chars().any(char::is_control)
+    if !is_public_cover_host(host)
+        || path.bytes().any(|b| b <= 0x20 || b == 0x7f)
     {
         return None;
     }
@@ -572,6 +595,14 @@ fn covers_parse() {
         Some("https://cdn.boosteroid.com/test.jpg")
     );
     assert!(parts("https://bad@host/test").is_none());
+    assert!(parts("https://127.0.0.1/a.jpg").is_none());
+    assert!(parts("https://169.254.169.254/latest").is_none());
+    assert!(parts("https://10.0.0.1/a.jpg").is_none());
+    assert!(parts("https://localhost/a.jpg").is_none());
+    assert!(parts("https://bad..host/a.jpg").is_none());
+    assert!(parts("https://internal.local/a.jpg").is_none());
+    assert!(parts("https://cdn.example.com/a b.jpg").is_none());
+    assert!(parts("https://cdn.boosteroid.com/test.jpg").is_some());
 }
 #[cfg(windows)]
 #[test]

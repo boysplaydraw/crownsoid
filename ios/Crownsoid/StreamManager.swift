@@ -347,14 +347,26 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     private var videoTrack: RTCVideoTrack?
     private let observer = FrameObserver()
 
-    private var closed = false
-    private var started = false
-    private var exchanging = false
-    private var commandId = 0
+    private let stateLock = NSLock()
+    private var _closed = false
+    private var _started = false
+    private var _exchanging = false
+    private var _commandId = 0
+    private var _connected = false
     private var seenCandidates = Set<String>()
-    private var pendingLocal: [RTCIceCandidate] = []
+    private var _pendingLocal: [RTCIceCandidate] = []
     private var pollTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
+
+    private var isClosed: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _closed }
+    private var isExchanging: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _exchanging }
+    private var isConnectedInternal: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _connected }
+    private func nextCommandId() -> Int {
+        stateLock.lock(); defer { stateLock.unlock() }
+        let id = _commandId
+        _commandId += 1
+        return id
+    }
 
     private var lastStatsTime: Double = 0
     private var lastBytes: Double = 0
@@ -378,7 +390,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         super.init()
         observer.onFirstFrame = { [weak self] w, h in
             DispatchQueue.main.async {
-                guard let self, !self.closed else { return }
+                guard let self, !self.isClosed else { return }
                 self.videoWidth = w
                 self.videoHeight = h
                 if !self.rendered {
@@ -426,7 +438,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
 
     private func receiveLoop(_ socket: URLSessionWebSocketTask) {
         socket.receive { [weak self] result in
-            guard let self, !self.closed else { return }
+            guard let self, !self.isClosed else { return }
             switch result {
             case .success(let msg):
                 if case .string(let text) = msg {
@@ -434,7 +446,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
                 }
                 self.receiveLoop(socket)
             case .failure(let err):
-                if !self.closed && !self.ending {
+                if !self.isClosed && !self.ending {
                     self.fail("Yayın sunucusu bağlantısı kesildi (\(err.localizedDescription)).")
                 }
             }
@@ -449,8 +461,13 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         case "stream/getstatus":
             sendControlStatus()
         case "settings/webrtc":
-            if !started {
-                started = true
+            let shouldStart: Bool = {
+                stateLock.lock(); defer { stateLock.unlock() }
+                if _started { return false }
+                _started = true
+                return true
+            }()
+            if shouldStart {
                 DispatchQueue.main.async { self.statusText = "Görüntü ve ses kanalları kuruluyor…" }
                 rtcQueue.async { [weak self] in self?.setupPeerConnection() }
             }
@@ -470,7 +487,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func sendWS(_ dict: [String: Any]) {
-        guard !closed, let socket = ws,
+        guard !isClosed, let socket = ws,
               let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else { return }
         socket.send(.string(str)) { _ in }
@@ -491,10 +508,9 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     func sendInput(_ payload: [String: Any]) {
-        guard connected && !closed else { return }
+        guard isConnectedInternal && !isClosed else { return }
         var obj = payload
-        obj["id_cmd"] = commandId
-        commandId += 1
+        obj["id_cmd"] = nextCommandId()
         obj["from_udp"] = false
         sendWS(obj)
 
@@ -507,6 +523,11 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
 
     private func webrtcAPI(_ action: String, payload: [String: Any]? = nil) async throws -> Any {
         let hostOnly = ticket.host.components(separatedBy: ":").first ?? ticket.host
+        guard hostOnly != "cloud.boosteroid.com",
+              BoosteroidParser.isBoosteroidHost(hostOnly),
+              ticket.sid.range(of: "^[a-zA-Z0-9_.-]{1,128}$", options: .regularExpression) != nil else {
+            throw BoosteroidError.message("Geçersiz yayın sunucusu veya oturum kimliği.")
+        }
         let encodedSid = ticket.sid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ticket.sid
         let peerPart = (action == "getParams" || action == "getIceServers") ? "" : "peerid=\(peerId)&"
         guard let url = URL(string: "https://\(hostOnly)/webrtc/api/\(action)?\(peerPart)sessionId=\(encodedSid)") else {
@@ -542,7 +563,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
                 let hasTurn = StreamSDP.hasTurnServer(servers)
                 StreamSDP.addFallbackServers(into: &servers)
 
-                guard !closed else { return }
+                guard !isClosed else { return }
 
                 RTCInitializeSSL()
                 let decoderFactory = RTCDefaultVideoDecoderFactory()
@@ -597,7 +618,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
 
                 // Wait briefly for initial ICE candidates so gateways without trickle ICE succeed.
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !closed, let localSdp = peer.localDescription?.sdp else { return }
+                guard !isClosed, let localSdp = peer.localDescription?.sdp else { return }
 
                 DispatchQueue.main.async { self.statusText = "WebRTC teklifi gönderiliyor…" }
                 let callReply = try await webrtcAPI("call", payload: ["type": "offer", "sdp": localSdp])
@@ -611,15 +632,19 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
                     return
                 }
                 try await setRemote(peer, RTCSessionDescription(type: .answer, sdp: answerSdp))
-                guard !closed else { return }
+                guard !isClosed else { return }
 
-                exchanging = true
-                let buffered = pendingLocal
-                pendingLocal.removeAll()
+                let buffered: [RTCIceCandidate] = {
+                    stateLock.lock(); defer { stateLock.unlock() }
+                    _exchanging = true
+                    let copy = _pendingLocal
+                    _pendingLocal.removeAll()
+                    return copy
+                }()
                 for c in buffered { sendLocalCandidate(c) }
                 startCandidatePolling()
             } catch {
-                if !closed && !connected {
+                if !isClosed && !isConnectedInternal {
                     fail(error.localizedDescription)
                 }
             }
@@ -643,7 +668,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func sendLocalCandidate(_ c: RTCIceCandidate) {
-        guard !closed && !connected else { return }
+        guard !isClosed && !isConnectedInternal else { return }
         Task {
             _ = try? await webrtcAPI("addIceCandidate", payload: [
                 "candidate": c.sdp,
@@ -658,7 +683,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(queue: rtcQueue)
         timer.schedule(deadline: .now() + .milliseconds(400), repeating: .milliseconds(650))
         timer.setEventHandler { [weak self] in
-            guard let self, !self.closed, !self.connected, self.exchanging else { return }
+            guard let self, !self.isClosed, !self.isConnectedInternal, self.isExchanging else { return }
             Task {
                 guard let raw = try? await self.webrtcAPI("getIceCandidate") else { return }
                 var batch: [(String, Int32, String)] = []
@@ -684,7 +709,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(queue: rtcQueue)
         timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
         timer.setEventHandler { [weak self] in
-            guard let self, !self.closed, let peer = self.pc else { return }
+            guard let self, !self.isClosed, let peer = self.pc else { return }
             peer.statistics { [weak self] report in
                 self?.processStats(report)
             }
@@ -751,14 +776,20 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     private func markConnected() {
-        guard !connected && !closed else { return }
-        connected = true
-        exchanging = false
-        pollTimer?.cancel()
-        pollTimer = nil
+        let shouldMark: Bool = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            if _connected || _closed { return false }
+            _connected = true
+            _exchanging = false
+            return true
+        }()
+        guard shouldMark else { return }
         DispatchQueue.main.async {
+            self.connected = true
             self.statusText = "İlk görüntü bekleniyor…"
         }
+        pollTimer?.cancel()
+        pollTimer = nil
         sendWS(["type": "settings", "action": "ready"])
         sendWS(["type": "stream", "action": "page", "is_visible": true])
         sendInput(["type": "keyboard", "action": "connected"])
@@ -769,16 +800,21 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
 
     private func fail(_ msg: String) {
         DispatchQueue.main.async {
-            guard !self.closed else { return }
+            guard !self.isClosed else { return }
             self.errorMessage = msg
             self.statusText = ""
         }
     }
 
     func disconnect() {
-        guard !closed else { return }
-        closed = true
-        exchanging = false
+        let shouldClose: Bool = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            if _closed { return false }
+            _closed = true
+            _exchanging = false
+            return true
+        }()
+        guard shouldClose else { return }
         pollTimer?.cancel()
         pollTimer = nil
         statsTimer?.cancel()
@@ -787,7 +823,9 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         ws = nil
         let hostOnly = ticket.host.components(separatedBy: ":").first ?? ticket.host
         let sid = ticket.sid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ticket.sid
-        if let url = URL(string: "https://\(hostOnly)/webrtc/api/hangup?peerid=\(peerId)&sessionId=\(sid)") {
+        if hostOnly != "cloud.boosteroid.com",
+           BoosteroidParser.isBoosteroidHost(hostOnly),
+           let url = URL(string: "https://\(hostOnly)/webrtc/api/hangup?peerid=\(peerId)&sessionId=\(sid)") {
             let req = BoosteroidAPI.shared.makeRequest(url: url, method: "GET")
             Task { _ = try? await BoosteroidAPI.shared.session.data(for: req) }
         }
@@ -848,13 +886,15 @@ extension StreamManager: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        rtcQueue.async { [weak self] in
-            guard let self, !self.closed, !self.connected else { return }
-            if self.exchanging {
-                self.sendLocalCandidate(candidate)
-            } else {
-                self.pendingLocal.append(candidate)
-            }
+        let shouldSend: Bool = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            if _closed || _connected { return false }
+            if _exchanging { return true }
+            _pendingLocal.append(candidate)
+            return false
+        }()
+        if shouldSend {
+            sendLocalCandidate(candidate)
         }
     }
 
@@ -865,7 +905,7 @@ extension StreamManager: RTCPeerConnectionDelegate {
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
         if let vt = rtpReceiver.track as? RTCVideoTrack {
             rtcQueue.async { [weak self] in
-                guard let self, !self.closed else { return }
+                guard let self, !self.isClosed else { return }
                 vt.isEnabled = true
                 if self.videoTrack !== vt {
                     self.videoTrack?.remove(self.observer)

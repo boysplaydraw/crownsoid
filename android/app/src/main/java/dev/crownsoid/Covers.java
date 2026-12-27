@@ -20,13 +20,27 @@ final class Covers {
         }
         return "";
     }
+    static boolean isPublicHost(String host){
+        if(host==null)return false;
+        String h=host.trim().toLowerCase(java.util.Locale.ROOT);
+        if(h.isEmpty() || h.length()>253 || !h.contains(".") || h.contains(".."))return false;
+        if(h.equals("localhost") || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal"))return false;
+        if(h.matches("[0-9.]+") || h.contains(":"))return false;
+        return h.matches("([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
+    }
     private static String value(Object obj,int depth){
         if(depth>3)return "";
         if(obj instanceof String){
             String s=((String)obj).trim();
             if(s.startsWith("//"))s="https:"+s;
             else if(s.startsWith("/"))s="https://cloud.boosteroid.com"+s;
-            return s.startsWith("https://") && s.length()<4096?s:"";
+            if(!s.startsWith("https://") || s.length()>=4096)return "";
+            for(int i=0;i<s.length();i++){char c=s.charAt(i);if(c<=0x20 || c==0x7f)return "";}
+            try{
+                URL parsed=new URL(s);
+                if(parsed.getUserInfo()!=null || !isPublicHost(parsed.getHost()))return "";
+                return s;
+            }catch(Exception bad){return "";}
         }
         if(obj instanceof JSONObject){
             for(String key:new String[]{"url","src","imageUrl","cover","poster","medium","large","original","image","path"}){
@@ -69,7 +83,10 @@ final class Covers {
         });
     }
     private static Bitmap download(String url)throws IOException{
-        HttpsURLConnection c=(HttpsURLConnection)new URL(url).openConnection();
+        URL parsed=new URL(url);
+        if(!"https".equalsIgnoreCase(parsed.getProtocol()) || parsed.getUserInfo()!=null || !isPublicHost(parsed.getHost()))return null;
+        HttpsURLConnection c=(HttpsURLConnection)parsed.openConnection();
+        c.setInstanceFollowRedirects(false);
         c.setConnectTimeout(5000);c.setReadTimeout(7000);
         c.setRequestProperty("Accept","image/webp,image/jpeg,image/png");
         try{

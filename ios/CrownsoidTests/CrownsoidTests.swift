@@ -91,4 +91,25 @@ final class CrownsoidTests: XCTestCase {
         XCTAssertEqual(newer?.ipaURL?.lastPathComponent, "Crownsoid-ios.ipa")
         XCTAssertEqual(log.first?.notes.first, "• Yeni iOS build")
     }
+
+    func testSecurityUrlAndHostValidation() {
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("127.0.0.1"))
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("169.254.169.254"))
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("10.0.0.1"))
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("localhost"))
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("internal.local"))
+        XCTAssertFalse(BoosteroidParser.isPublicHTTPSHost("bad..example.com"))
+        XCTAssertTrue(BoosteroidParser.isPublicHTTPSHost("cdn.boosteroid.com"))
+
+        XCTAssertTrue(BoosteroidParser.isBoosteroidHost("fra-1.boosteroid.com"))
+        XCTAssertFalse(BoosteroidParser.isBoosteroidHost("boosteroid.com.evil.com"))
+        XCTAssertFalse(BoosteroidParser.isBoosteroidHost("bad..boosteroid.com"))
+        XCTAssertFalse(BoosteroidParser.isBoosteroidHost("-bad.boosteroid.com"))
+
+        XCTAssertTrue(ReleaseUpdater.isAllowedDownloadURL(URL(string: "https://github.com/boysplaydraw/crownsoid/releases/download/v0.1.21/Crownsoid-ios.ipa")!))
+        XCTAssertTrue(ReleaseUpdater.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/abc/Crownsoid-ios.ipa")!))
+        XCTAssertFalse(ReleaseUpdater.isAllowedDownloadURL(URL(string: "http://github.com/a/b.ipa")!))
+        XCTAssertFalse(ReleaseUpdater.isAllowedDownloadURL(URL(string: "https://evil.example/Crownsoid-ios.ipa")!))
+        XCTAssertFalse(ReleaseUpdater.isAllowedDownloadURL(URL(string: "https://github.com@evil.example/Crownsoid-ios.ipa")!))
+    }
 }
