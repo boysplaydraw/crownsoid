@@ -376,6 +376,7 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
     private var lastPacketsLost: Double = 0
     private var lastFramesRx: Double = 0
 
+    @MainActor
     init(ticket: StreamTicket, settings: SettingsStore) {
         self.ticket = ticket
         self.width = settings.resolution.width
@@ -428,8 +429,8 @@ final class StreamManager: NSObject, ObservableObject, @unchecked Sendable {
         rtcAudio.lockForConfiguration()
         defer { rtcAudio.unlockForConfiguration() }
         do {
-            try rtcAudio.setCategory(AVAudioSession.Category.playback.rawValue, with: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP])
-            try rtcAudio.setMode(AVAudioSession.Mode.moviePlayback.rawValue)
+            try rtcAudio.setCategory(.playback, with: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP])
+            try rtcAudio.setMode(.moviePlayback)
             try rtcAudio.setActive(true)
         } catch {
             // Audio session fallback stays non-fatal
