@@ -294,7 +294,7 @@ int gw_http_request_timeout(const char *host, const char *path, const char *body
     int t = -1, c = -1, r = -1, code = 0, got = 0;
     uint32_t to_us = (uint32_t)timeout_ms * 1000u;
     size_t blen = body ? strlen(body) : 0;
-    t = sceHttpCreateTemplate(http, "Crownsoid/0.2 (PS4)", ORBIS_HTTP_VERSION_1_1, 0);
+    t = sceHttpCreateTemplate(http, "Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)", ORBIS_HTTP_VERSION_1_1, 0);
     if (t < 0) goto done;
     if (sceHttpSetAutoRedirect(t, 0) < 0) goto done;
     sceHttpSetResolveTimeOut(t, to_us);
@@ -305,6 +305,7 @@ int gw_http_request_timeout(const char *host, const char *path, const char *body
     if (c < 0) goto done;
     r = sceHttpCreateRequestWithURL(c, blen ? ORBIS_METHOD_POST : ORBIS_METHOD_GET, url, blen);
     if (r < 0) goto done;
+    if (sceHttpAddRequestHeader(r, "Origin", "https://cloud.boosteroid.com", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Accept", "application/json", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Accept-Encoding", "identity", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Cache-Control", "no-cache", 0) < 0) goto done;

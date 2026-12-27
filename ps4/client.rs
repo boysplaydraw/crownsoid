@@ -226,7 +226,12 @@ impl Session{
                "last":self.last.as_ref().map(|a|json!({"appId":a.app,"sessionId":a.sid,"appName":a.name}))}).to_string().into_bytes()
     }
     fn local(v:&Value)->Option<Self>{
-        let mut s=parse_session(v,&Self::default(),false)?;
+        let mut s=if field(data(v),&["access_token"]).is_empty(){
+            if !v.is_object(){return None}
+            Self::default()
+        }else{
+            parse_session(v,&Self::default(),false)?
+        };
         s.res=if num(v,&["res"])==1{1}else{0};
         s.fps=if num(v,&["fps"])==1{1}else{0};
         s.mbps=valid_mbps(num(v,&["mbps"]) as u8);
@@ -612,7 +617,7 @@ fn parse_gateways_ps4(v:&Value)->Vec<(String,String)>{
     }
     out
 }
-const PS4_RELEASE_VER:&str="0.1.20";
+const PS4_RELEASE_VER:&str="0.1.21";
 #[derive(Clone,Debug,PartialEq)]
 struct UpdateInfo {tag:String,url:String,notes:Vec<String>}
 #[derive(Clone,Debug,PartialEq)]
@@ -1237,5 +1242,10 @@ mod tests {
         assert_eq!((s.res,s.fps,s.mbps,s.hwdec,s.hud,s.auto_update),(1,1,25,0,2,0));
         assert_eq!((s.kb_lang,s.deadzone,s.rumble,s.diag_log,s.ui_stick),(1,3,0,0,0));
         assert_eq!(s.favorites,vec![11,22]);
+        let stored:Value=serde_json::from_slice(&s.encoded()).unwrap();
+        let restored=Session::local(&stored).unwrap();
+        assert!(restored.auth.is_empty());
+        assert_eq!((restored.res,restored.fps,restored.mbps,restored.hwdec,restored.hud,restored.auto_update),(1,1,25,0,2,0));
+        assert_eq!(restored.favorites,vec![11,22]);
     }
 }

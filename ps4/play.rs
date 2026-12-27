@@ -1520,8 +1520,10 @@ impl Job {
     fn terminate_and_confirm(&mut self, old: &Active, already_sent: bool) -> PResult<()> {
         unsafe { play_clear_stop(); }
         let mut sent = already_sent;
+        let stop_body = json!({"sessionId": old.sid}).to_string();
         if !sent {
             note("Oturum sonlandırılıyor…");
+            let _ = self.call("/api/v1/streaming/session/stop", &stop_body);
             match self.details_optional(old) {
                 Ok(None) => { self.remember(None); return Ok(()); }
                 Ok(Some(t)) => { sent = terminate_native(&t).is_ok(); }
@@ -1540,6 +1542,7 @@ impl Job {
                     }
                     if attempt == 5 || attempt == 14 {
                         note("Kapanış komutu tekrar gönderiliyor…");
+                        let _ = self.call("/api/v1/streaming/session/stop", &stop_body);
                         match self.details_optional(old) {
                             Ok(None) => { self.remember(None); return Ok(()); }
                             Ok(Some(t)) => { let _ = terminate_native(&t); }
@@ -1741,26 +1744,50 @@ impl Job {
             Action::New => self.allocate()?,
         };
         self.remember(Some(selected.clone()));
+        let mut last_err: Option<String> = None;
         for i in 0..3 {
             check()?;
             if i > 0 {
                 note("Yayın kesildi. Aynı oturuma yeniden bağlanılıyor…");
                 wait(1500 * i)?;
-                let a = self.current()?;
-                decide(a.as_ref(), target_app, Some(&selected)).map_err(String::from)?;
+                let a = match self.current() {
+                    Ok(a) => a,
+                    Err(e) => return Err(last_err.unwrap_or(e)),
+                };
+                if let Err(e) = decide(a.as_ref(), target_app, Some(&selected)) {
+                    return Err(last_err.unwrap_or_else(|| String::from(e)));
+                }
             }
             // A start response can already contain the signed gateway address.
             // Only consume that ticket once; retries always refresh session details.
-            let t = match initial.take() { Some(t) => t, None => self.details(&selected)? };
+            let t = match initial.take() {
+                Some(t) => t,
+                None => match self.details(&selected) {
+                    Ok(t) => t,
+                    Err(e) => return Err(last_err.unwrap_or(e)),
+                },
+            };
             let mut term_sent = false;
             let result = stream_native(&t, &self.s, &mut term_sent);
             match unsafe { play_stopping() } {
                 2 => return self.terminate_and_confirm(&selected, term_sent),
                 1 => return Err(CANCEL.into()),
-                _ if i == 2 => return result,
-                _ => {}
+                _ => match result {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        let non_retryable = e.contains("HTTP 401")
+                            || e.contains("HTTP 403")
+                            || e.contains("HTTP 429")
+                            || e.contains("reddetti");
+                        if i == 2 || non_retryable {
+                            return Err(e);
+                        }
+                        note(&e);
+                        last_err = Some(e);
+                    }
+                },
             }
         }
-        Err(LOST.into())
+        Err(last_err.unwrap_or_else(|| LOST.into()))
     }
 }

@@ -301,14 +301,14 @@ impl WsClient {
         path: &str,
         pause: impl Fn(i32),
         ticks_fn: impl Fn() -> u32,
-    ) -> R<Self> {
+    ) -> Result<Self, String> {
         if tls.is_null() {
-            return Err("TLS bağlantısı açılamadı.");
+            return Err(String::from("TLS bağlantısı açılamadı."));
         }
         let mut nonce = [0u8; 16];
         if unsafe { entropy_bytes(nonce.as_mut_ptr(), 16) } < 0 {
             unsafe { tls_close(tls); }
-            return Err("Güvenli anahtar üretilemedi.");
+            return Err(String::from("Güvenli anahtar üretilemedi."));
         }
         let key = base64_encode(&nonce);
         let expected = ws_accept(&key);
@@ -320,11 +320,11 @@ impl WsClient {
              Sec-WebSocket-Key: {key}\r\n\
              Sec-WebSocket-Version: 13\r\n\
              Origin: https://cloud.boosteroid.com\r\n\
-             User-Agent: Crownsoid/0.2 (PS4)\r\n\r\n"
+             User-Agent: Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)\r\n\r\n"
         );
         let mut ws = Self { tls, parser: WsFrameParser::default() };
         if unsafe { tls_send(ws.tls, req.as_ptr(), req.len() as i32) } <= 0 {
-            return Err("Yayın kontrol soketine yazılamadı.");
+            return Err(String::from("Yayın kontrol soketine yazılamadı."));
         }
 
         let mut hdr = Vec::new();
@@ -335,13 +335,14 @@ impl WsClient {
             if n > 0 {
                 hdr.extend_from_slice(&tmp[..n as usize]);
                 if hdr.len() > 16384 {
-                    return Err("WebSocket yanıtı çok büyük.");
+                    return Err(String::from("WebSocket yanıtı çok büyük."));
                 }
                 if let Some(pos) = hdr.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = core::str::from_utf8(&hdr[..pos]).map_err(|_| "WebSocket yanıtı geçersiz.")?;
+                    let head = core::str::from_utf8(&hdr[..pos]).map_err(|_| String::from("WebSocket yanıtı geçersiz."))?;
                     let first = head.lines().next().unwrap_or("");
                     if !first.contains(" 101") {
-                        return Err("Yayın sunucusu WebSocket bağlantısını reddetti.");
+                        let code = first.split_whitespace().nth(1).unwrap_or("?");
+                        return Err(format!("Yayın sunucusu WebSocket bağlantısını reddetti (HTTP {code})."));
                     }
                     let mut ok = false;
                     for line in head.lines().skip(1) {
@@ -352,7 +353,7 @@ impl WsClient {
                         }
                     }
                     if !ok {
-                        return Err("WebSocket güvenlik doğrulaması başarısız.");
+                        return Err(String::from("WebSocket güvenlik doğrulaması başarısız."));
                     }
                     let rest = &hdr[pos + 4..];
                     if !rest.is_empty() {
@@ -362,11 +363,11 @@ impl WsClient {
                 }
             } else if n == -1 {
                 if ticks_fn().wrapping_sub(start) > 12_000 {
-                    return Err("WebSocket el sıkışması zaman aşımına uğradı.");
+                    return Err(String::from("WebSocket el sıkışması zaman aşımına uğradı."));
                 }
                 pause(5);
             } else {
-                return Err("WebSocket el sıkışması kesildi.");
+                return Err(String::from("WebSocket el sıkışması kesildi."));
             }
         }
     }
