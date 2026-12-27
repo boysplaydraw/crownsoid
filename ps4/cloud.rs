@@ -1,4 +1,27 @@
 use super::*;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+// Share the account API cooldown across UI navigation, QR login and streaming jobs.
+pub const LIMITED: &str = "HTTP 429 • İstek sınırı. Beş dakika bekleyip tekrar dene.";
+const BACKOFF_MS: u32 = 300_000;
+pub struct Cooldown(AtomicU32);
+pub static API_LIMIT: Cooldown = Cooldown(AtomicU32::new(0));
+impl Cooldown {
+    pub fn start(&self, now:u32) {
+        self.0.store(now.wrapping_add(BACKOFF_MS).max(1), Ordering::Relaxed);
+    }
+    pub fn active(&self, now:u32) -> bool {
+        let end = self.0.load(Ordering::Relaxed);
+        if end == 0 { return false; }
+        if (1..=BACKOFF_MS+1).contains(&end.wrapping_sub(now)) { return true; }
+        let _ = self.0.compare_exchange(end,0,Ordering::Relaxed,Ordering::Relaxed);
+        false
+    }
+}
+
+pub fn retry_stream(error: &str) -> bool {
+    !["HTTP 4", "WS 1008", "reddetti"].iter().any(|s|error.contains(s))
+}
 pub const ACTIVE:&str="/api/v1/streaming/user/active-sessions";
 pub const LIVE:&str="/api/v1/streaming/user/last-session/live";
 pub const CHECK:&str="Açık oyun doğrulanamadı. Yeni oturum başlatılmadı.";
@@ -118,6 +141,22 @@ pub fn is_details_closed(code:i32,v:&Value)->bool{
     }
     false
 }
+// A new allocation can be visible in the queue before its address is published.
+// This grace period applies only when opening, never to a stop confirmation.
+pub fn address_pending(code:i32,v:&Value,elapsed_ms:u32)->bool{
+    if elapsed_ms>=12_000 || ended(&state(v)) || ended(&state(data(v))) {return false}
+    code==404 || (code==200 && (data(v).is_null() || data(v).as_object().is_some_and(|o|o.is_empty())))
+}
+
+pub fn conflicting_live(active_reply:&(i32,Value),live_reply:&(i32,Value))->Option<Active>{
+    if active_reply.0!=200 || live_reply.0!=200{return None}
+    let current=active(&active_reply.1).ok()??;
+    let last=active(&live_reply.1).ok()??;
+    (current.sid!=last.sid).then_some(last)
+}
+pub fn confirmed_ended(code:i32,v:&Value)->bool{
+    matches!(code,404|410) || (code==200 && (ended(&state(v)) || ended(&state(data(v)))))
+}
 #[derive(Debug,PartialEq)]
 pub enum Action{Resume,Switch,New}
 pub fn decide(found:Option<&Active>,app:u64,resume_only:Option<&Active>)->R<Action>{
@@ -133,6 +172,14 @@ pub fn decide(found:Option<&Active>,app:u64,resume_only:Option<&Active>)->R<Acti
         Some(_)=>Ok(Action::Switch),
         None=>Ok(Action::New)
     }
+}
+// A launch can only replace the game identified on the button the user pressed.
+pub fn launch_action(found:Option<&Active>, app:u64, resume:Option<&Active>, shown:Option<&Active>)->R<Action>{
+    let action=decide(found,app,resume)?;
+    if action==Action::Switch && !found.zip(shown).is_some_and(|(a,b)|a.sid==b.sid && a.app==b.app){
+        return Err(CHANGED)
+    }
+    Ok(action)
 }
 pub fn gateway(v:&Value,depth:u8)->Option<String>{
     if depth==0{return None}
@@ -194,6 +241,46 @@ impl Ticket{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn rate_limit_expires_across_tick_wrap(){
+        let limit=Cooldown(AtomicU32::new(0));
+        let now=u32::MAX-100;
+        assert!(!limit.active(now));
+        limit.start(now);
+        assert!(limit.active(now));
+        assert!(limit.active(now.wrapping_add(BACKOFF_MS-1)));
+        assert!(!limit.active(now.wrapping_add(BACKOFF_MS)));
+        assert!(!retry_stream(LIMITED));
+        assert!(!retry_stream("Kontrol kanalı kapandı (WS 1008)."));
+        assert!(retry_stream("Ağ geçidine ulaşılamadı (kod -15)."));
+    }
+    #[test]fn never_switch_an_unseen_session(){
+        let shown=Active{app:1,sid:"old".into(),name:String::new()};
+        let new=Active{sid:"new".into(),..shown.clone()};
+        assert_eq!(launch_action(Some(&new),2,None,Some(&shown)),Err(CHANGED));
+        assert_eq!(launch_action(Some(&new),2,None,None),Err(CHANGED));
+        assert_eq!(launch_action(Some(&shown),2,None,Some(&shown)),Ok(Action::Switch));
+        assert_eq!(launch_action(Some(&new),1,None,None),Ok(Action::Resume));
+    }
+    #[test]fn opening_waits_for_publication_but_not_termination(){
+        for (code,v) in [(200,json!({"data":null})),(200,json!({"data":{}})),(404,Value::Null)] {
+            assert!(address_pending(code,&v,0));
+            assert!(!address_pending(code,&v,12_000));
+            assert!(is_details_closed(code,&v));
+        }
+        assert!(!address_pending(200,&json!({"status":"ENDED","data":null}),0));
+        assert!(!address_pending(403,&Value::Null,0));
+        assert!(!address_pending(410,&Value::Null,0));
+    }
+    #[test]fn stale_live_needs_explicit_confirmation(){
+        let a=(200,playing());
+        let l=(200,json!({"data":{"sessionId":"previous","appId":23}}));
+        assert!(conflicting_live(&a,&a).is_none());
+        assert_eq!(conflicting_live(&a,&l).unwrap().sid,"previous");
+        assert!(!confirmed_ended(200,&json!({"data":null})));
+        assert!(!confirmed_ended(403,&Value::Null));
+        assert!(confirmed_ended(410,&Value::Null));
+        assert!(confirmed_ended(200,&json!({"data":{"state":"FINISHED"}})));
+    }
     fn playing()->Value{json!({"data":{"sessions":[{"application":{"id":12,"name":"Test"},"sessionId":"abc"}]}})}
     #[test]fn resume_and_switch(){
         let a=current(|_|Ok((200,playing()))).unwrap().unwrap();

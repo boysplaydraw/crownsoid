@@ -242,8 +242,9 @@ impl Default for State {
             update_status: String::from("Henüz denetlenmedi"),
             update_info: None,
             changelog: vec![ChangelogEntry {
-                tag: String::from("v0.1.20"),
+                tag: String::from("v0.1.21"),
                 lines: vec![
+                    String::from("• PS4 v01.27 hesap yenileme, çoklu cihaz ve bağlantı hata kodu düzeltmeleri"),
                     String::from("• Gerçek Boosteroid abonelik planı ve geçerlilik tarihi düzeltmesi (/payments/subscriptions/active)"),
                     String::from("• macOS DMG içinde gömülü libdatachannel v0.25.0 ve FFmpeg 7.1.1 (Homebrew gerekmez)"),
                     String::from("• PS4 ağ geçidi/WebSocket başlıkları, oturum sonlandırma ve çıkış sonrası kayıt düzeltildi (v01.26)"),
@@ -262,6 +263,14 @@ impl Default for State {
 
 impl State {
     fn connected(&self) -> bool { !self.session.auth.is_empty() }
+    fn use_saved(&mut self, session: Session) {
+        self.restore_error = None;
+        self.session = session;
+        self.saved = true;
+        unsafe { ui_set_stick_nav(self.session.ui_stick as i32); }
+        play::set_input_opts(self.session.deadzone, self.session.rumble);
+        if self.connected() { self.change(0); } else { self.pair(); }
+    }
     fn push_diag(&mut self, s: &str) {
         if self.session.diag_log == 0 || s.is_empty() { return; }
         let safe = sanitize_diag_line(s);
@@ -271,6 +280,10 @@ impl State {
     }
     fn note(&mut self, s: &str) { self.push_diag(s); self.status = s.into(); self.redraw = true; }
     fn invalidate(&mut self) {
+        if self.profile_fetching {
+            self.profile_started = false;
+            self.profile_fetching = false;
+        }
         self.epoch = self.epoch.wrapping_add(1);
         self.queued = None;
         self.retry = None;
@@ -289,6 +302,7 @@ impl State {
         self.profile = Profile::default();
         self.profile_started = false;
         self.profile_fetching = false;
+        if cloud::API_LIMIT.active(now()) { self.note(cloud::LIMITED); return; }
         let mut bytes = [0u8; 16];
         if unsafe { entropy(bytes.as_mut_ptr()) } < 0 || bytes == [0; 16] {
             self.note("Güvenli giriş kodu üretilemedi.");
@@ -367,6 +381,7 @@ impl State {
             self.worker = Some((self.epoch, r));
             return;
         }
+        if cloud::API_LIMIT.active(now()) { self.note(cloud::LIMITED); return; }
         let code_arg = if r == Request::VerifyLive {
             self.pending_live.as_ref().map(|a| a.sid.as_str()).unwrap_or("")
         } else {
@@ -524,6 +539,7 @@ impl State {
         }
     }
     fn launch_game(&mut self, g: Game, resume_only: Option<Active>) {
+        if cloud::API_LIMIT.active(now()) { self.note(cloud::LIMITED); return; }
         self.invalidate();
         self.session.last = self.active.clone();
         self.has_frame = false;
@@ -550,6 +566,7 @@ impl State {
         }
     }
     fn launch_end_active(&mut self) {
+        if cloud::API_LIMIT.active(now()) { self.note(cloud::LIMITED); return; }
         let Some(a) = self.active.clone() else { return };
         self.invalidate();
         self.has_frame = false;
@@ -571,15 +588,21 @@ impl State {
         }
     }
     fn update_stream(&mut self) {
-        if self.worker.is_some() {
+        if let Some((_, request)) = self.worker {
             let mut data = ptr::null();
             let mut len = 0;
-            if unsafe { poll_request(&mut data, &mut len) } >= 0 {
+            let status = unsafe { poll_request(&mut data, &mut len) };
+            if status >= 0 {
+                if status == 429 && !matches!(request, Request::UpdateCheck | Request::PingTest) {
+                    cloud::API_LIMIT.start(now());
+                }
                 self.worker = None;
                 unsafe { forget_reply(); }
             }
         }
         if let Some(job) = play::poll() {
+            // Worker has joined. Its final session supersedes any pending refresh.
+            drop(play::poll_renewal());
             unsafe { cover_set_paused(0); }
             self.playing = false;
             self.has_frame = false;
@@ -589,13 +612,27 @@ impl State {
             self.stream_kbd_sym = false;
             self.stream_kbd_text.clear();
             self.stream_confirm_end = false;
+            let hud = self.session.hud;
             self.session = job.s;
+            self.session.hud = hud;
             self.active = self.session.last.clone();
             self.saved = save(Some(&self.session));
             self.note(&job.result);
-            self.sync_active = true;
-            if self.connected() && self.queued.is_none() { self.queued = Some(Request::Active); }
+            // One refresh is enough. Do not immediately repeat an authentication failure.
+            self.sync_active = false;
+            self.last_active_sync = now();
+            self.blocked = job.result == DENIED || job.result.contains("HTTP 403");
+            if self.connected() && !self.blocked && !cloud::API_LIMIT.active(now()) {
+                self.queued = Some(Request::Active);
+            }
             return;
+        }
+        if let Some(renewed) = play::poll_renewal() {
+            self.session.auth = renewed.auth;
+            self.session.extra = renewed.extra;
+            self.session.refresh = renewed.refresh;
+            self.saved = save(Some(&self.session));
+            if !self.saved { self.note("Yenilenen hesap kaydedilemedi."); }
         }
         if let Some(msg) = play::message() {
             self.push_diag(&msg);
@@ -694,12 +731,25 @@ impl State {
             let status = unsafe { poll_request(&mut data, &mut len) };
             if status < 0 { return; }
             self.worker = None;
-            if epoch == self.epoch || matches!(r, Request::UpdateCheck | Request::PingTest | Request::Profile(_) | Request::Subscription(_)) {
+            if status == 429 && !matches!(r, Request::UpdateCheck | Request::PingTest) {
+                cloud::API_LIMIT.start(now());
+                self.queued = None;
+                self.retry = None;
+                self.qr = None;
+                self.code.clear();
+                self.profile_fetching = false;
+                self.profile_started = false;
+                self.note(cloud::LIMITED);
+            } else if epoch == self.epoch || matches!(r, Request::UpdateCheck | Request::PingTest) {
                 let body = unsafe { slice::from_raw_parts(data, len as usize) };
                 let value = serde_json::from_slice(body).unwrap_or(Value::Null);
                 self.reply(r, status, value);
             }
             unsafe { forget_reply(); }
+        }
+        if cloud::API_LIMIT.active(now()) && self.queued != Some(Request::UpdateCheck) {
+            if self.queued.take().is_some() { self.note(cloud::LIMITED); }
+            return;
         }
         if self.qr.is_some() && elapsed(self.last_poll) >= 3000 && self.queued.is_none() {
             self.queued = Some(Request::Login);
@@ -747,6 +797,8 @@ impl State {
     }
     fn reply(&mut self, r: Request, status: i32, v: Value) {
         self.redraw = true;
+        let status = if !matches!(r, Request::Login | Request::Renew | Request::UpdateCheck | Request::PingTest)
+            && expired(status, &v) { 401 } else { status };
         if let Request::Profile(i) = r {
             if status == 401 && !self.renewed && !self.session.refresh.is_empty() {
                 self.renewed = true;
@@ -818,7 +870,7 @@ impl State {
                 } else {
                     self.update_info = None;
                     self.update_qr = None;
-                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.26)");
+                    self.update_status = format!("Güncel (v{PS4_RELEASE_VER} • PS4 v01.27)");
                 }
             } else {
                 self.update_status = String::from("Güncelleme denetlenemedi");
@@ -1203,7 +1255,7 @@ impl State {
             if self.restore_error.is_some() {
                 match k {
                     0 => match restore() {
-                        Ok(Some(s)) => { self.restore_error = None; self.session = s; self.saved = true; self.change(0); }
+                        Ok(Some(s)) => self.use_saved(s),
                         Ok(None) => { self.restore_error = None; self.pair(); }
                         Err(code) => { self.restore_error = Some(code); self.redraw = true; }
                     },
@@ -1214,6 +1266,11 @@ impl State {
                 return true;
             }
             match k { 0 | 3 => self.pair(), 1 => return false, _ => {} }
+            return true;
+        }
+        // Navigation used to discard a rotating refresh token while its POST was in flight.
+        if matches!(self.worker, Some((_, Request::Renew))) || self.queued == Some(Request::Renew) {
+            self.note("Hesap yenileniyor…");
             return true;
         }
         if self.search_open { return self.kbd_key(k); }
@@ -1991,7 +2048,7 @@ impl State {
                 box_at(row_x + 40, 336, 940, 1, DIVIDER);
 
                 let mut lines = vec![
-                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.26)"),
+                    format!("• Sürüm: v{PS4_RELEASE_VER}  (PS4 PKG v01.27)"),
                     format!("• Yayın: {} • {} • {} Mbps • Klavye: {}", res_name(self.session.res), fps_name(self.session.fps), valid_mbps(self.session.mbps), kb_lang_name(self.session.kb_lang)),
                     format!("• Çözücü: {} • HUD: {}", dec_name(self.session.hwdec), hud_name(self.session.hud)),
                     format!("• Kontrol: Ölü bölge {} • Titreşim {}", deadzone_name(self.session.deadzone), if self.session.rumble != 0 { "Açık" } else { "Kapalı" }),
@@ -2024,7 +2081,7 @@ impl State {
                 rborder(row_x, 204, row_w, 198, 18, BORDER, 255);
                 unsafe { crown_logo(row_x + 38, 240, 48, MINT); }
                 text(row_x + 102, 244, 38, true, 500, FG, "Crownsoid");
-                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.26"));
+                text(row_x + 306, 256, 22, true, 400, MINT, &format!("v{PS4_RELEASE_VER}  •  PS4 v01.27"));
                 text(row_x + 38, 314, 22, false, 1380, DIM, "Boosteroid bulut oyun hizmeti için açık kaynaklı bağımsız PS4 istemcisi (MIT Lisansı).");
                 text(row_x + 38, 356, 17, false, 1380, MUTED, "OPTIONS basılı: Menü • OPTIONS+L1: Panel • L3+R3: Fare • OPTIONS+Üçgen: Klavye • OPTIONS+Kare: Esc");
 
@@ -2105,7 +2162,7 @@ impl State {
             left_w - 96,
             if self.saved { DIM } else { WARN },
             if self.saved {
-                "Oturum bu PS4 konsolunda güvenli şekilde saklanıyor."
+                "Oturum bu PS4 konsoluna kaydedildi."
             } else {
                 "Oturum kaydedilemedi. Kapanınca tekrar giriş gerekir."
             },
@@ -2482,7 +2539,7 @@ impl State {
         for (cap, lbl) in hints {
             hx = key_hint(hx, FOOTER_Y + 6, cap, lbl);
         }
-        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.26");
+        text_right(MAIN_X + MAIN_W, FOOTER_Y + 13, 19, false, MUTED, "v01.27");
     }
 
     fn draw(&self) {
@@ -2705,13 +2762,7 @@ pub extern "C" fn crown_main() -> i32 {
     if unsafe { init_fonts(regular.as_ptr(), bold.as_ptr()) } == 0 { return 4; }
     let mut app = State::default();
     match restore() {
-        Ok(Some(s)) => {
-            unsafe { ui_set_stick_nav(s.ui_stick as i32); }
-            play::set_input_opts(s.deadzone, s.rumble);
-            app.session = s;
-            app.saved = true;
-            app.change(0);
-        }
+        Ok(Some(s)) => app.use_saved(s),
         Ok(None) => {
             unsafe { ui_set_stick_nav(app.session.ui_stick as i32); }
             play::set_input_opts(app.session.deadzone, app.session.rumble);

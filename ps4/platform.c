@@ -444,12 +444,13 @@ int storage(unsigned char *bytes,int len,int write_mode) {
     if(storage_guard) SDL_LockMutex(storage_guard);
     int rc=-1;
     int sd_err=sceUserServiceGetInitialUser(&current);
-    if(sd_err>=0 && current>=0){
-        if(uid<0)uid=current;
-    }else if(uid<0){
-        uid=0;
+    // Never fall back to a shared user 0 or the previous user's credentials.
+    if(sd_err<0 || current<0 || (uid>=0 && current!=uid)){
+        storage_error=-8;
+        goto finish;
     }
-    if(sd_err>=0 && current>=0 && current==uid){
+    uid=current;
+    {
         if(!saves){
             sd_err=sceSaveDataInitialize3(0);
             saves=sd_err>=0;

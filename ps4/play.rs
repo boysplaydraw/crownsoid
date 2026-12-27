@@ -14,6 +14,18 @@ use crate::{
 };
 use alloc::boxed::Box;
 use core::ffi::{c_void, CStr};
+use core::sync::atomic::{AtomicPtr, Ordering};
+
+// One stream worker publishes rotations. Only the main thread touches PS4 SaveData.
+static RENEWED: AtomicPtr<Session> = AtomicPtr::new(core::ptr::null_mut());
+fn swap_renewal(next: *mut Session) -> Option<Box<Session>> {
+    let old = RENEWED.swap(next, Ordering::AcqRel);
+    // swap transfers sole ownership of the previously published Box to this caller.
+    if old.is_null() { None } else { Some(unsafe { Box::from_raw(old) }) }
+}
+pub fn poll_renewal() -> Option<Box<Session>> {
+    if RENEWED.load(Ordering::Acquire).is_null() { None } else { swap_renewal(core::ptr::null_mut()) }
+}
 
 const CACERT_PEM: &[u8] = include_bytes!("../target/ps4/cacert.pem");
 
@@ -197,7 +209,10 @@ fn open_control_ws(host_addr: &str, path: &str) -> PResult<WssConn> {
         path,
         |ms| unsafe { pause_ms(ms) },
         now,
-    ).map_err(String::from)?;
+    ).map_err(|e| {
+        if e.contains("HTTP 429") { API_LIMIT.start(now()); }
+        e
+    })?;
     Ok(WssConn { ws, _tcp: tcp })
 }
 
@@ -209,6 +224,7 @@ fn gw_call_timeout(
     body: Option<&str>,
     timeout_ms: i32,
 ) -> PResult<Value> {
+    if API_LIMIT.active(now()) { return Err(LIMITED.into()); }
     let (host, _) = split_host_port(host_addr);
     let peer_q = if matches!(action, "getParams" | "getIceServers") {
         String::new()
@@ -232,12 +248,12 @@ fn gw_call_timeout(
             timeout_ms,
         )
     };
+    if code <= 0 {
+        return Err(format!("[5/5] Ağ geçidi bağlantı hatası ({action}, kod {code})."));
+    }
+    if code == 429 { API_LIMIT.start(now()); }
     if !(200..300).contains(&code) {
-        return Err(if action == "call" {
-            format!("Yayın sunucusu WebRTC teklifini reddetti (HTTP {code}).")
-        } else {
-            format!("WebRTC bağlantı bilgisi alınamadı (HTTP {code}).")
-        });
+        return Err(format!("[5/5] Ağ geçidi isteği başarısız ({action}, HTTP {code})."));
     }
     if got <= 0 {
         return Ok(Value::Null);
@@ -247,6 +263,13 @@ fn gw_call_timeout(
 
 fn gw_call(host_addr: &str, action: &str, peer: &str, sid: &str, body: Option<&str>) -> PResult<Value> {
     gw_call_timeout(host_addr, action, peer, sid, body, 10_000)
+}
+
+fn optional_gateway(result: PResult<Value>) -> PResult<Value> {
+    match result {
+        Err(e) if !["HTTP 401", "HTTP 403", "HTTP 429"].iter().any(|code| e.contains(code)) => Ok(Value::Null),
+        other => other,
+    }
 }
 
 fn control_path(query: &str, w: u32, h: u32, fps: u32, kb_lang: u8) -> String {
@@ -282,6 +305,18 @@ fn send_status(ws: &WsClient, fps: u32, mbps: u32, kb_lang: u8) -> PResult<()> {
     });
     ws.send_text(&params.to_string()).map_err(String::from)?;
     ws.send_text(&json!({"type": "stream", "action": "refreshRate", "value": fps}).to_string()).map_err(String::from)?;
+    Ok(())
+}
+
+fn pump_setup(ws: &mut WsClient, fps: u32, mbps: u32, kb_lang: u8) -> PResult<()> {
+    for _ in 0..8 {
+        let Some(text) = ws.poll_text()? else { break };
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if v["type"] == "stream" && v["action"] == "getstatus" {
+                send_status(ws, fps, mbps, kb_lang)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -651,7 +686,7 @@ fn terminate_native(t: &Ticket) -> PResult<()> {
     let start = now();
     let mut status_sent_at: Option<u32> = None;
     while elapsed(start) < 12_000 {
-        if let Some(text) = conn.ws.poll_text().map_err(String::from)? {
+        if let Some(text) = conn.ws.poll_text()? {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 match (v["type"].as_str(), v["action"].as_str()) {
                     (Some("stream"), Some("getstatus")) => {
@@ -688,14 +723,14 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
 
     note("[4/5] Yayın kontrol kanalına bağlanılıyor…");
     let path = control_path(&t.query, w, h, fps, s.kb_lang);
-    let mut conn = open_control_ws(&t.host, &path)?;
+    let mut conn = open_control_ws(&t.host, &path).map_err(|e|format!("[4/5] {e}"))?;
     let start = now();
     loop {
         check()?;
         if elapsed(start) > 45_000 {
             return Err("Sunucudan WebRTC ayarları gelmedi.".into());
         }
-        if let Some(text) = conn.ws.poll_text().map_err(String::from)? {
+        if let Some(text) = conn.ws.poll_text().map_err(|e|format!("[4/5] {e}"))? {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
                 match (v["type"].as_str(), v["action"].as_str()) {
                     (Some("stream"), Some("getstatus")) => send_status(&conn.ws, fps, mbps, s.kb_lang)?,
@@ -715,8 +750,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     }
     let peer_id = uuid(peer_bytes);
 
-    let ice_json = gw_call(&t.host, "getIceServers", &peer_id, &t.id, None).unwrap_or(Value::Null);
-    let params = gw_call(&t.host, "getParams", &peer_id, &t.id, None).unwrap_or(Value::Null);
+    let params = optional_gateway(gw_call(&t.host, "getParams", &peer_id, &t.id, None))?;
+    pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
+    let ice_json = optional_gateway(gw_call(&t.host, "getIceServers", &peer_id, &t.id, None))?;
     let combined_ice = Value::Array(vec![params, ice_json]);
     let stun_servers = parse_ice_servers(&combined_ice);
     let turn_servers = parse_turn_servers(&combined_ice);
@@ -730,7 +766,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     }
     let udp = UdpFd(udp_raw);
     let mut local_cands = gather_local_candidates(udp.0, local_ip_be, local_port, &stun_servers);
+    pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
     let mut turn_alloc = allocate_turn(udp.0, &turn_servers);
+    pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
     if let Some(ref ta) = turn_alloc {
         if !local_cands.iter().any(|c| c.ip_be == ta.relayed_ip && c.port == ta.relayed_port) {
             local_cands.push(make_relay_candidate(ta.relayed_ip, ta.relayed_port, local_ip_be, local_port));
@@ -764,8 +802,9 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
     // Send gathered local candidates for both audio (0) and video (1) mids.
     for c in &local_cands {
         for (mid, idx) in [("0", 0), ("1", 1)] {
+            pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
             let body = json!({"candidate": c.line, "sdpMid": mid, "sdpMLineIndex": idx}).to_string();
-            let _ = gw_call_timeout(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body), 2500);
+            optional_gateway(gw_call_timeout(&t.host, "addIceCandidate", &peer_id, &t.id, Some(&body), 2500))?;
         }
         check()?;
     }
@@ -796,12 +835,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
                 remote_cands.len()));
         }
         if elapsed(last_ws_poll) >= 100 {
-            for _ in 0..8 {
-                match conn.ws.poll_text().map_err(String::from)? {
-                    Some(_) => {}
-                    None => break,
-                }
-            }
+            pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
             last_ws_poll = now();
         }
         let poll_wait = if remote_cands.is_empty() {
@@ -817,9 +851,8 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
         };
         if let Some(wait_ms) = poll_wait {
             if elapsed(last_ice_poll) >= wait_ms {
-                if let Ok(v) = gw_call_timeout(&t.host, "getIceCandidate", &peer_id, &t.id, None, 2500) {
-                    rtc::add_remote_candidates(&v, &mut remote_cands, 6);
-                }
+                let v = optional_gateway(gw_call_timeout(&t.host, "getIceCandidate", &peer_id, &t.id, None, 2500))?;
+                rtc::add_remote_candidates(&v, &mut remote_cands, 6);
                 if !remote_cands.is_empty() {
                     trickle_polls = trickle_polls.saturating_add(1);
                 }
@@ -911,12 +944,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
             return Err("DTLS bağlantısı zaman aşımına uğradı.".into());
         }
         if elapsed(last_dtls_ws) >= 100 {
-            for _ in 0..8 {
-                match conn.ws.poll_text().map_err(String::from)? {
-                    Some(_) => {}
-                    None => break,
-                }
-            }
+            pump_setup(&mut conn.ws, fps, mbps, s.kb_lang)?;
             last_dtls_ws = now();
         }
         let mut fed = false;
@@ -1010,10 +1038,11 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
             let cur = now();
             // Drain WSS messages
             for _ in 0..16 {
-                match conn.ws.poll_text().map_err(String::from)? {
+                match conn.ws.poll_text()? {
                     Some(text) => {
                         if let Ok(v) = serde_json::from_str::<Value>(&text) {
                             match (v["type"].as_str(), v["action"].as_str()) {
+                                (Some("stream"), Some("getstatus")) => send_status(&conn.ws, fps, mbps, s.kb_lang)?,
                                 (Some("controller"), Some("connected")) => {
                                     if let Some(id) = v["id"].as_u64() {
                                         controls.pad = Some(id as u32);
@@ -1313,6 +1342,7 @@ fn stream_native(t: &Ticket, s: &Session, term_sent: &mut bool) -> PResult<()> {
 }
 
 fn request(path: &str, body: &str, s: Option<&Session>) -> PResult<(i32, Value)> {
+    if API_LIMIT.active(now()) { return Err(LIMITED.into()); }
     let args = [path, s.map_or("", |s| s.auth.as_str()), s.map_or("", |s| s.extra.as_str()), body];
     let c = args.map(CString::new);
     let [Ok(path), Ok(auth), Ok(extra), Ok(body)] = c else { return Err(NET.into()) };
@@ -1332,9 +1362,17 @@ fn request(path: &str, body: &str, s: Option<&Session>) -> PResult<(i32, Value)>
     if code <= 0 {
         return Err(format!("Boosteroid bağlantısı kurulamadı (kod {code})."));
     }
+    if code == 429 {
+        API_LIMIT.start(now());
+        return Err(LIMITED.into());
+    }
     let len = got.max(0) as usize;
     let v = if len > 0 {
-        serde_json::from_slice(&buf[..len]).unwrap_or(Value::Null)
+        match serde_json::from_slice(&buf[..len]) {
+            Ok(v) => v,
+            Err(_) if code == 200 => return Err("Boosteroid yanıtı okunamadı (HTTP 200).".into()),
+            Err(_) => Value::Null,
+        }
     } else {
         Value::Null
     };
@@ -1429,46 +1467,52 @@ impl Job {
             if self.s.refresh.is_empty() { return Err(DENIED.into()); }
             let (url, b, _) = route(Request::Renew, 1, "", &self.s);
             let (code, v) = request(&url, &b, None)?;
-            if code != 200 { return Err(DENIED.into()); }
+            if matches!(code, 401 | 403) { return Err(DENIED.into()); }
+            if code != 200 { return Err(fmt_api_err("Hesap yenilenemedi",code,&v)); }
             self.s = session(&v, &self.s).ok_or_else(|| String::from(DENIED))?;
+            // Persist a rotated token before entering a potentially long game.
+            drop(swap_renewal(Box::into_raw(Box::new(self.s.clone()))));
             r = request(path, body, Some(&self.s))?;
         }
         if expired(r.0, &r.1) { return Err(DENIED.into()); }
-        if r.0 == 429 { return Err("Çok fazla istek gönderildi. Bir süre sonra tekrar dene.".into()); }
         Ok(r)
     }
-    fn open_queue_ws(&mut self) -> Option<WssConn> {
-        let (code, v) = self.call("/api/v1/user", "").ok()?;
-        if !(200..300).contains(&code) { return None; }
+    fn open_queue_ws(&mut self) -> PResult<Option<WssConn>> {
+        let (code, v) = match self.call("/api/v1/user", "") {
+            Ok(reply) => reply,
+            Err(e) if e == DENIED || e == LIMITED => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        if !(200..300).contains(&code) { return Ok(None); }
         let d = data(&v);
         let uid_str = field(d, &["id", "userId"]);
         let uid = if !uid_str.is_empty() {
             uid_str.to_string()
         } else {
             let n = num(d, &["id", "userId"]);
-            if n == 0 { return None; }
+            if n == 0 { return Ok(None); }
             n.to_string()
         };
         let tok = self.s.auth.strip_prefix("Bearer ").unwrap_or(&self.s.auth).trim();
-        if tok.is_empty() { return None; }
+        if tok.is_empty() { return Ok(None); }
         let path = format!("/ws?uid={}&token={}", escape_q(&uid), escape_q(tok));
-        open_control_ws("cloud.boosteroid.com:443", &path).ok()
+        Ok(open_control_ws("cloud.boosteroid.com:443", &path).ok())
     }
-    fn current_with_source(&mut self) -> PResult<(Option<Active>, bool)> {
-        let mut results = Vec::new();
-        for path in [ACTIVE, LIVE] {
-            results.push((path, self.call(path, "")?));
+    fn current(&mut self) -> PResult<Option<Active>> {
+        let active_reply = self.call(ACTIVE, "")?;
+        let mut live_reply = self.call(LIVE, "")?;
+        let a_code = active_reply.0;
+        let l_code = live_reply.0;
+        let from_active = a_code == 200 && matches!(active(&active_reply.1), Ok(Some(_)));
+        if let Some(last) = conflicting_live(&active_reply, &live_reply) {
+            let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&last.sid));
+            let (code, v) = self.call(&path, "null")?;
+            if !confirmed_ended(code, &v) { return Err(MULTIPLE.into()); }
+            live_reply = (204, Value::Null);
         }
-        let a_code = results[0].1.0;
-        let l_code = results[1].1.0;
-        let from_active = a_code == 200
-            && !results[0].1.1.is_null()
-            && matches!(active(&results[0].1.1), Ok(Some(_)));
-        let mut idx = 0usize;
+        let mut results = [active_reply, live_reply].into_iter();
         let found = current_raw(|_| {
-            let item = &results[idx].1;
-            idx += 1;
-            Ok((item.0, item.1.clone()))
+            results.next().ok_or(CHECK)
         }).map_err(|e| {
             if e == CHECK {
                 format!("{CHECK} (A:{a_code}, L:{l_code})")
@@ -1479,35 +1523,29 @@ impl Job {
         match found {
             Some(mut a) => {
                 // Cross-check stale /last-session/live when /active-sessions returned empty.
-                if !from_active && self.check_details_closed(&a).unwrap_or(false) {
-                    return Ok((None, false));
-                }
-                if a.app == 0 {
+                if !from_active || a.app == 0 {
                     let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&a.sid));
                     let (code, v) = self.call(&path, "null")?;
                     if is_details_closed(code, &v) {
-                        return Ok((None, false));
+                        return Ok(None);
                     }
-                    if code == 200 {
-                        let id = app_id(data(&v));
-                        if id != 0 {
-                            a.app = id;
-                        } else if let Ok(Some(det)) = active(&v) {
-                            if det.app != 0 { a.app = det.app; }
-                            if a.name.is_empty() { a.name = det.name; }
-                        }
+                    if code != 200 { return Err(fmt_api_err("Açık oyun doğrulanamadı",code,&v)); }
+                    let id = app_id(data(&v));
+                    if id != 0 {
+                        a.app = id;
+                    } else if let Ok(Some(det)) = active(&v) {
+                        if det.sid != a.sid { return Err(CHANGED.into()); }
+                        if det.app != 0 { a.app = det.app; }
+                        if a.name.is_empty() { a.name = det.name; }
                     }
                     if a.app == 0 {
                         return Err(format!("{CHECK} (A:{a_code}, L:{l_code}, D:{code})"));
                     }
                 }
-                Ok((Some(a), from_active))
+                Ok(Some(a))
             }
-            None => Ok((None, false)),
+            None => Ok(None),
         }
-    }
-    fn current(&mut self) -> PResult<Option<Active>> {
-        self.current_with_source().map(|(a, _)| a)
     }
     fn remember(&mut self, a: Option<Active>) {
         self.s.last = a;
@@ -1524,7 +1562,7 @@ impl Job {
         if !sent {
             note("Oturum sonlandırılıyor…");
             let _ = self.call("/api/v1/streaming/session/stop", &stop_body);
-            match self.details_optional(old) {
+            match self.details_optional(old, false) {
                 Ok(None) => { self.remember(None); return Ok(()); }
                 Ok(Some(t)) => { sent = terminate_native(&t).is_ok(); }
                 Err(_) => {}
@@ -1543,7 +1581,7 @@ impl Job {
                     if attempt == 5 || attempt == 14 {
                         note("Kapanış komutu tekrar gönderiliyor…");
                         let _ = self.call("/api/v1/streaming/session/stop", &stop_body);
-                        match self.details_optional(old) {
+                        match self.details_optional(old, false) {
                             Ok(None) => { self.remember(None); return Ok(()); }
                             Ok(Some(t)) => { let _ = terminate_native(&t); }
                             Err(_) => {}
@@ -1569,7 +1607,7 @@ impl Job {
         let _ = sent;
         Err(END_ERR.into())
     }
-    fn details_optional(&mut self, a: &Active) -> PResult<Option<Ticket>> {
+    fn details_optional(&mut self, a: &Active, opening: bool) -> PResult<Option<Ticket>> {
         note("[3/5] Yayın adresi alınıyor…");
         let mut t = Ticket { id: a.sid.clone(), ..Default::default() };
         let path = format!("/api/v1/streaming/session/details?sessionId={}", escape_q(&a.sid));
@@ -1577,6 +1615,10 @@ impl Job {
         loop {
             check()?;
             let (code, v) = self.call(&path, "null")?;
+            if opening && address_pending(code, &v, elapsed(start)) {
+                wait(1800)?;
+                continue;
+            }
             if is_details_closed(code, &v) {
                 return Ok(None);
             }
@@ -1601,12 +1643,13 @@ impl Job {
         Ok(Some(t))
     }
     fn details(&mut self, a: &Active) -> PResult<Ticket> {
-        self.details_optional(a)?
+        self.details_optional(a, true)?
             .ok_or_else(|| String::from("Oturum artık açık değil."))
     }
     fn allocate(&mut self) -> PResult<(Active,Option<Ticket>)> {
         check()?;
-        let mut qws = self.open_queue_ws();
+        let mut qws = self.open_queue_ws()?;
+        check()?;
         note("[2/5] Boosteroid sırası bekleniyor…");
         let app = self.app_id();
         let body = json!({"appId": app}).to_string();
@@ -1705,7 +1748,7 @@ impl Job {
                     }
                     return Err(CHANGED.into());
                 }
-                Err(_) => {}
+                Err(e) => return Err(e),
             }
             return self.terminate_and_confirm(&old, false);
         }
@@ -1723,7 +1766,7 @@ impl Job {
             }
             other => other?,
         };
-        let action = decide(found.as_ref(), target_app, resume_only.as_ref()).map_err(String::from);
+        let action = launch_action(found.as_ref(), target_app, resume_only.as_ref(), self.s.last.as_ref()).map_err(String::from);
         self.remember(found.clone());
         check()?;
         let (selected, mut initial) = match action? {
@@ -1752,6 +1795,7 @@ impl Job {
                 wait(1500 * i)?;
                 let a = match self.current() {
                     Ok(a) => a,
+                    Err(e) if e == DENIED || e == LIMITED => return Err(e),
                     Err(e) => return Err(last_err.unwrap_or(e)),
                 };
                 if let Err(e) = decide(a.as_ref(), target_app, Some(&selected)) {
@@ -1764,6 +1808,7 @@ impl Job {
                 Some(t) => t,
                 None => match self.details(&selected) {
                     Ok(t) => t,
+                    Err(e) if e == DENIED || !retry_stream(&e) => return Err(e),
                     Err(e) => return Err(last_err.unwrap_or(e)),
                 },
             };
@@ -1775,11 +1820,7 @@ impl Job {
                 _ => match result {
                     Ok(()) => return Ok(()),
                     Err(e) => {
-                        let non_retryable = e.contains("HTTP 401")
-                            || e.contains("HTTP 403")
-                            || e.contains("HTTP 429")
-                            || e.contains("reddetti");
-                        if i == 2 || non_retryable {
+                        if i == 2 || !retry_stream(&e) {
                             return Err(e);
                         }
                         note(&e);

@@ -291,31 +291,36 @@ int gw_http_request_timeout(const char *host, const char *path, const char *body
     int ulen = snprintf(url, sizeof(url), "https://%s%s", clean_host, path);
     if (ulen <= 0 || ulen >= (int)sizeof(url)) return -1;
 
-    int t = -1, c = -1, r = -1, code = 0, got = 0;
+    int t = -1, c = -1, r = -1, code = -10, got = 0;
     uint32_t to_us = (uint32_t)timeout_ms * 1000u;
     size_t blen = body ? strlen(body) : 0;
     t = sceHttpCreateTemplate(http, "Crownsoid/0.1 (compatible; BoosteroidAndroidTVClient tv.1.2.9)", ORBIS_HTTP_VERSION_1_1, 0);
     if (t < 0) goto done;
+    code = -11;
     if (sceHttpSetAutoRedirect(t, 0) < 0) goto done;
     sceHttpSetResolveTimeOut(t, to_us);
     sceHttpSetConnectTimeOut(t, to_us);
     sceHttpSetRecvTimeOut(t, to_us);
     sceHttpSetSendTimeOut(t, to_us);
+    code = -12;
     c = sceHttpCreateConnectionWithURL(t, url, 0);
     if (c < 0) goto done;
+    code = -13;
     r = sceHttpCreateRequestWithURL(c, blen ? ORBIS_METHOD_POST : ORBIS_METHOD_GET, url, blen);
     if (r < 0) goto done;
+    code = -14;
     if (sceHttpAddRequestHeader(r, "Origin", "https://cloud.boosteroid.com", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Accept", "application/json", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Accept-Encoding", "identity", 0) < 0) goto done;
     if (sceHttpAddRequestHeader(r, "Cache-Control", "no-cache", 0) < 0) goto done;
     if (blen && sceHttpAddRequestHeader(r, "Content-Type", "application/json", 0) < 0) goto done;
-    if (sceHttpSendRequest(r, blen ? body : NULL, blen) < 0) goto done;
-    if (sceHttpGetStatusCode(r, &code) < 0) goto done;
+    if (sceHttpSendRequest(r, blen ? body : NULL, blen) < 0) { code = -15; goto done; }
+    if (sceHttpGetStatusCode(r, &code) < 0) { code = -16; goto done; }
+    if (code < 200 || code >= 300) goto done;
     while (got < out_cap) {
         int n = sceHttpReadData(r, out_buf + got, (size_t)(out_cap - got));
         if (n < 0) {
-            code = 0;
+            code = -17;
             goto done;
         }
         if (n == 0) break;

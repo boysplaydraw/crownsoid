@@ -426,7 +426,7 @@ def build():
         '-o', target / 'crownsoid.elf')
 
 
-def package():
+def package(output=root / 'PS4.pkg'):
     import tempfile
     title = 'CRWN00001'
     cid = f'IV0000-{title}_00-CROWNSOID0000001'
@@ -467,9 +467,9 @@ def package():
         sfo = 'sce_sys/param.sfo'
         tool('sfo_new', sfo)
         for key, size, value in [
-            ('APP_TYPE', 4, 1), ('APP_VER', 8, '01.26'), ('ATTRIBUTE', 4, 0),
+            ('APP_TYPE', 4, 1), ('APP_VER', 8, '01.27'), ('ATTRIBUTE', 4, 0),
             ('CATEGORY', 4, 'gd'), ('CONTENT_ID', 48, cid), ('DOWNLOAD_DATA_SIZE', 4, 0),
-            ('SYSTEM_VER', 4, 0), ('TITLE', 128, 'Crownsoid'), ('TITLE_ID', 12, title), ('VERSION', 8, '01.26'),
+            ('SYSTEM_VER', 4, 0), ('TITLE', 128, 'Crownsoid'), ('TITLE_ID', 12, title), ('VERSION', 8, '01.27'),
         ]:
             tool('sfo_setentry', sfo, key, '--type', 'Integer' if isinstance(value, int) else 'Utf8',
                  '--maxsize', str(size), '--value', str(value))
@@ -481,8 +481,8 @@ def package():
         tool('pkg_validate', result.name)
         if result.read_bytes()[:4] != b'\x7fCNT':
             raise ValueError('Bad PKG header')
-        shutil.copyfile(result, root / 'PS4.pkg')
-        print('PS4.pkg', result.stat().st_size, 'SHA256', hashlib.sha256(result.read_bytes()).hexdigest())
+        shutil.copyfile(result, output)
+        print(output.name, result.stat().st_size, 'SHA256', hashlib.sha256(result.read_bytes()).hexdigest())
 
 
 if __name__ == '__main__':

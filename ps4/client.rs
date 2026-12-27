@@ -148,13 +148,13 @@ fn parse_rumble_cmd(v:&Value)->Option<(u8,u8)>{
 }
 fn sanitize_diag_line(input:&str)->String{
     let mut out=input.to_string();
-    for marker in ["Bearer ","bearer "]{
-        while let Some(idx)=out.find(marker){
-            let start=idx+marker.len();
-            let end=out[start..].find(|c:char|c.is_whitespace()||matches!(c,','|';'|'"'|'\''|'&'|')')).map(|o|start+o).unwrap_or(out.len());
-            if out.get(start..end)==Some("***"){break}
-            out.replace_range(start..end,"***");
-        }
+    let mut pos=0;
+    while let Some(idx)=out[pos..].to_ascii_lowercase().find("bearer "){
+        let after=pos+idx+"bearer ".len();
+        let start=out.len()-out[after..].trim_start().len();
+        let end=out[start..].find(|c:char|c.is_whitespace()||matches!(c,','|';'|'"'|'\''|'&'|')')).map(|o|start+o).unwrap_or(out.len());
+        out.replace_range(start..end,"***");
+        pos=start+3;
     }
     for key in ["token=","signature=","sig=","sessionId=","session_id=","sid=","auth-code=","password=","credential="]{
         let mut from=0;
@@ -251,7 +251,7 @@ impl Session{
                 }
             }
         }
-        s.last=active(&v["last"]).ok().flatten();
+        if !s.auth.is_empty(){s.last=active(&v["last"]).ok().flatten();}
         Some(s)
     }
 }
@@ -1226,6 +1226,13 @@ mod tests {
         assert_eq!(real.subscription_status,"Aktif");
         assert_eq!(real.subscription_plan,"Ultra");
         assert_eq!(real.subscription_until,"25.01.2027");
+    }
+    #[test] fn diag_masks_every_bearer(){
+        assert_eq!(sanitize_diag_line("Bearer *** bEaReR  two Bearer three"),"Bearer *** bEaReR  *** Bearer ***");
+    }
+    #[test] fn signed_out_record_cannot_resume(){
+        let s=Session::local(&json!({"access_token":"","last":{"sessionId":"old","appId":9}})).unwrap();
+        assert!(s.auth.is_empty() && s.last.is_none());
     }
     #[test] fn clear_auth_preserves_preferences(){
         let mut s=Session{

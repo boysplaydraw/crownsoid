@@ -171,18 +171,18 @@ pub struct WsFrameParser {
     buf: Vec<u8>,
     frag: Vec<u8>,
     frag_opcode: u8,
-    closed: bool,
+    closed: Option<u16>,
 }
 
 pub enum WsEvent {
     Text(String),
     Ping(Vec<u8>),
-    Close,
+    Close(u16),
 }
 
 impl Default for WsFrameParser {
     fn default() -> Self {
-        Self { buf: Vec::new(), frag: Vec::new(), frag_opcode: 0, closed: false }
+        Self { buf: Vec::new(), frag: Vec::new(), frag_opcode: 0, closed: None }
     }
 }
 
@@ -191,8 +191,8 @@ impl WsFrameParser {
         self.buf.extend_from_slice(data);
     }
     pub fn next_event(&mut self) -> R<Option<WsEvent>> {
-        if self.closed {
-            return Ok(Some(WsEvent::Close));
+        if let Some(code) = self.closed {
+            return Ok(Some(WsEvent::Close(code)));
         }
         loop {
             if self.buf.len() < 2 {
@@ -243,8 +243,14 @@ impl WsFrameParser {
             }
             match opcode {
                 0x8 => {
-                    self.closed = true;
-                    return Ok(Some(WsEvent::Close));
+                    // Never display a free-form close reason, which can include a signed URL.
+                    let code = match payload.as_slice() {
+                        [] => 1005,
+                        [a, b, ..] => u16::from_be_bytes([*a, *b]),
+                        _ => return Err("WebSocket kapanış yanıtı geçersiz."),
+                    };
+                    self.closed = Some(code);
+                    return Ok(Some(WsEvent::Close(code)));
                 }
                 0x9 => return Ok(Some(WsEvent::Ping(payload))),
                 0xA => continue,
@@ -283,6 +289,16 @@ impl WsFrameParser {
 pub struct WsClient {
     tls: *mut c_void,
     parser: WsFrameParser,
+}
+
+fn upgrade_status(first: &str) -> Result<u16, String> {
+    let mut parts = first.split_ascii_whitespace();
+    let version = parts.next();
+    let code = parts.next().unwrap_or("");
+    if matches!(version, Some("HTTP/1.1" | "HTTP/1.0")) && code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(n @ 100..=599) = code.parse::<u16>() { return Ok(n); }
+    }
+    Err("WebSocket HTTP yanıtı geçersiz.".into())
 }
 
 impl Drop for WsClient {
@@ -340,8 +356,8 @@ impl WsClient {
                 if let Some(pos) = hdr.windows(4).position(|w| w == b"\r\n\r\n") {
                     let head = core::str::from_utf8(&hdr[..pos]).map_err(|_| String::from("WebSocket yanıtı geçersiz."))?;
                     let first = head.lines().next().unwrap_or("");
-                    if !first.contains(" 101") {
-                        let code = first.split_whitespace().nth(1).unwrap_or("?");
+                    let code = upgrade_status(first)?;
+                    if code != 101 {
                         return Err(format!("Yayın sunucusu WebSocket bağlantısını reddetti (HTTP {code})."));
                     }
                     let mut ok = false;
@@ -397,24 +413,26 @@ impl WsClient {
         unsafe { let _ = tls_send(self.tls, frame.as_ptr(), frame.len() as i32); }
     }
 
-    pub fn poll_text(&mut self) -> R<Option<String>> {
-        let mut tmp = vec![0u8; 8192];
-        for _ in 0..8 {
-            let n = unsafe { tls_recv_nb(self.tls, tmp.as_mut_ptr(), tmp.len() as i32) };
-            if n > 0 {
-                self.parser.push(&tmp[..n as usize]);
-            } else if n == -1 {
-                break;
-            } else {
-                return Err("Kontrol bağlantısı kapandı.");
-            }
-        }
+    pub fn poll_text(&mut self) -> Result<Option<String>, String> {
+        // Drain buffered frames before another TLS read, including the last frame before EOF.
+        let mut reads = 0;
+        let mut tmp = [0u8; 8192];
         loop {
             match self.parser.next_event()? {
                 Some(WsEvent::Text(s)) => return Ok(Some(s)),
                 Some(WsEvent::Ping(p)) => self.send_pong(&p),
-                Some(WsEvent::Close) => return Err("Kontrol bağlantısı kapandı."),
-                None => return Ok(None),
+                Some(WsEvent::Close(code)) => return Err(format!("Kontrol kanalı kapandı (WS {code}).")),
+                None if reads == 8 => return Ok(None),
+                None => {
+                    reads += 1;
+                    let n = unsafe { tls_recv_nb(self.tls, tmp.as_mut_ptr(), tmp.len() as i32) };
+                    match n {
+                        1.. => self.parser.push(&tmp[..n as usize]),
+                        -1 => return Ok(None),
+                        0 => return Err("Kontrol bağlantısı kapandı (EOF).".into()),
+                        _ => return Err("Kontrol kanalı TLS okuma hatası.".into()),
+                    }
+                }
             }
         }
     }
@@ -1895,6 +1913,17 @@ mod tests {
         let pem = include_bytes!("../target/ps4/cacert.pem");
         let rc = unsafe { tls_test_ca_parse(pem.as_ptr(), pem.len()) };
         assert!(rc >= 0, "mbedTLS failed to parse cacert.pem: {rc}");
+    }
+
+    #[test]
+    fn ws_delivers_buffered_frames_before_reading_again() {
+        let mut ws = WsClient { tls: core::ptr::null_mut(), parser: WsFrameParser::default() };
+        ws.parser.push(&[0x81, 2, b'o', b'k', 0x88, 5, 3, 240, b'a', b'b', b'c']);
+        assert_eq!(ws.poll_text().unwrap().as_deref(), Some("ok"));
+        assert_eq!(ws.poll_text().unwrap_err(), "Kontrol kanalı kapandı (WS 1008).");
+        assert_eq!(upgrade_status("HTTP/1.1 403 101").unwrap(), 403);
+        assert!(upgrade_status("HTTP/1.1 1010").is_err());
+        assert_eq!(upgrade_status("HTTP/1.1 101 Switching Protocols").unwrap(), 101);
     }
 
     #[test]
