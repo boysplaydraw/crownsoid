@@ -747,6 +747,7 @@ struct Profile {
     display_name:String,
     email:String,
     country:String,
+    avatar_url:String,
     subscription_active:Option<bool>,
     subscription_plan:String,
     subscription_status:String,
@@ -954,6 +955,21 @@ impl Profile {
                     if let Some(s)=obj.get(k).and_then(|x|clean_profile_text_ps4(x,40)){
                         self.country=s;break;
                     }
+                }
+            }
+            if self.avatar_url.is_empty(){
+                let mut fb=None;
+                for k in ["avatar","avatarUrl","avatar_url","photo","photoUrl","photo_url",
+                          "picture","pictureUrl","picture_url","profileImage","profile_image",
+                          "profilePicture","profile_picture","image","imageUrl","image_url"]{
+                    if let Some(child)=obj.get(k){
+                        if let Some(url)=collect_cover_urls(child,0,&mut fb){
+                            self.avatar_url=url;break;
+                        }
+                    }
+                }
+                if self.avatar_url.is_empty(){
+                    if let Some(url)=fb{self.avatar_url=url;}
                 }
             }
             self.merge_subscription_obj(obj);

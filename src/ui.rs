@@ -461,18 +461,25 @@ fn draw_profile_card(a: &App, t: &Theme) {
     let av = if initials.is_empty() { "BH" } else { &initials };
     let cx = card.0 + 54.;
     let cy = card.1 + 56.;
-    unsafe {
-        DrawCircle(cx as i32, cy as i32, 30., rgb(ACCENT_BG));
-        DrawRing(V(cx, cy), 28., 30., 0., 360., 32, rgb(0x1f5950));
+    let av_rect = Rect(cx - 28., cy - 28., 56., 56.);
+    let has_avatar = !p.avatar_url.is_empty() && {
+        surface(Rect(cx - 30., cy - 30., 60., 60.), 8., 0x1f5950);
+        crate::covers::draw(&p.avatar_url, av_rect)
+    };
+    if !has_avatar {
+        unsafe {
+            DrawCircle(cx as i32, cy as i32, 30., rgb(ACCENT_BG));
+            DrawRing(V(cx, cy), 28., 30., 0., 360., 32, rgb(0x1f5950));
+        }
+        label(
+            t.bold,
+            av,
+            cx - width(t.bold, av, 22.) / 2.,
+            cy - 11.,
+            22.,
+            MINT,
+        );
     }
-    label(
-        t.bold,
-        av,
-        cx - width(t.bold, av, 22.) / 2.,
-        cy - 11.,
-        22.,
-        MINT,
-    );
 
     label(
         t.bold,
@@ -497,14 +504,8 @@ fn draw_profile_card(a: &App, t: &Theme) {
         15.5,
         DIM,
     );
-    if !p.country.is_empty() {
-        let c_txt = fit(t.bold, &p.country, 12.5, 180.);
-        let cw = width(t.bold, &c_txt, 12.5) + 18.;
-        bordered(Rect(card.0 + 98., card.1 + 88., cw, 22.), 6., 0x182435, BORDER, 1.);
-        label(t.bold, &c_txt, card.0 + 107., card.1 + 92., 12.5, SUB);
-    }
 
-    line(card.0 + 26., card.1 + 132., card.0 + card.2 - 26., card.1 + 132., 1., EDGE);
+    line(card.0 + 26., card.1 + 116., card.0 + card.2 - 26., card.1 + 116., 1., EDGE);
 
     label(t.bold, "ABONELİK DURUMU", card.0 + 28., card.1 + 154., 13., MINT);
 

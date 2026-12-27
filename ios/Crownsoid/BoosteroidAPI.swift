@@ -52,6 +52,7 @@ struct UserProfile: Equatable {
     var displayName: String = ""
     var email: String = ""
     var country: String = ""
+    var avatarURL: String = ""
     var subscriptionActive: Bool?
     var subscriptionPlan: String = ""
     var subscriptionStatus: String = ""
@@ -118,6 +119,16 @@ struct UserProfile: Equatable {
         }
         if country.isEmpty, let c = BoosteroidParser.cleanText(dict["country"] ?? dict["countryCode"] ?? dict["country_code"], max: 32) {
             country = c
+        }
+        if avatarURL.isEmpty {
+            for k in ["avatar", "avatarUrl", "avatar_url", "photo", "photoUrl", "photo_url",
+                      "picture", "pictureUrl", "picture_url", "profileImage", "profile_image",
+                      "profilePicture", "profile_picture", "image", "imageUrl", "image_url"] {
+                if let val = dict[k], let u = BoosteroidParser.extractURL(from: val, depth: 0) {
+                    avatarURL = u.absoluteString
+                    break
+                }
+            }
         }
 
         mergeSubscriptionObject(dict)
@@ -364,7 +375,7 @@ enum BoosteroidParser {
         }
     }
 
-    private static func extractURL(from value: Any?, depth: Int) -> URL? {
+    static func extractURL(from value: Any?, depth: Int) -> URL? {
         guard depth > 0, let value else { return nil }
         if let raw = value as? String {
             let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -32,6 +32,7 @@ pub struct Profile {
     pub display_name: String,
     pub email: String,
     pub country: String,
+    pub avatar_url: String,
     pub subscription_active: Option<bool>,
     pub subscription_plan: String,
     pub subscription_status: String,
@@ -939,6 +940,31 @@ impl Profile {
                 ] {
                     if let Some(s) = clean_profile_text(&obj[k], 40) {
                         self.country = s;
+                        break;
+                    }
+                }
+            }
+            if self.avatar_url.is_empty() {
+                for k in [
+                    "avatar",
+                    "avatarUrl",
+                    "avatar_url",
+                    "photo",
+                    "photoUrl",
+                    "photo_url",
+                    "picture",
+                    "pictureUrl",
+                    "picture_url",
+                    "profileImage",
+                    "profile_image",
+                    "profilePicture",
+                    "profile_picture",
+                    "image",
+                    "imageUrl",
+                    "image_url",
+                ] {
+                    if let Some(u) = crate::covers::valid_url(&obj[k]) {
+                        self.avatar_url = u;
                         break;
                     }
                 }

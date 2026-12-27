@@ -34,6 +34,9 @@ pub fn find(o: &JsonValue) -> Option<String> {
     .iter()
     .find_map(|k| value(&o[*k], 0))
 }
+pub fn valid_url(o: &JsonValue) -> Option<String> {
+    value(o, 0)
+}
 fn value(o: &JsonValue, depth: u8) -> Option<String> {
     if depth > 3 {
         return None;

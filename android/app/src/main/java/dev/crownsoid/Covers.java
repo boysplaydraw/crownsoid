@@ -28,6 +28,9 @@ final class Covers {
         if(h.matches("[0-9.]+") || h.contains(":"))return false;
         return h.matches("([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?");
     }
+    static String validUrl(Object obj){
+        return value(obj,0);
+    }
     private static String value(Object obj,int depth){
         if(depth>3)return "";
         if(obj instanceof String){

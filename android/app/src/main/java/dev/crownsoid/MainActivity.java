@@ -1252,12 +1252,60 @@ public final class MainActivity extends Activity {
             covers.bind(art,Covers.find(game));
         }
     }
+    private FrameLayout profileAvatarView(Cloud.Profile p,int sizeDp){
+        FrameLayout av=new FrameLayout(this);
+        GradientDrawable bg=new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(MINT_BG);
+        bg.setStroke(dp(1),0xff1f5950);
+        av.setBackground(bg);
+        av.setOutlineProvider(new android.view.ViewOutlineProvider(){
+            @Override public void getOutline(View v,android.graphics.Outline o){
+                o.setOval(0,0,v.getWidth(),v.getHeight());
+            }
+        });
+        av.setClipToOutline(true);
+        String who=p!=null && !p.displayName.isEmpty()?p.displayName:
+            (p!=null && !p.email.isEmpty()?p.email:"BH");
+        String initials="";
+        for(String part:who.trim().split("\\s+")){
+            if(!part.isEmpty() && initials.length()<2)
+                initials+=part.substring(0,part.offsetByCodePoints(0,1));
+        }
+        if(initials.isEmpty())initials="BH";
+        TextView initView=text(initials.toUpperCase(Locale.ROOT),sizeDp>=48?17:15,MINT);
+        initView.setTypeface(Typeface.DEFAULT_BOLD);
+        initView.setGravity(Gravity.CENTER);
+        av.addView(initView,-1,-1);
+        if(p!=null && p.avatarUrl!=null && !p.avatarUrl.isEmpty()){
+            ImageView img=new ImageView(this);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            av.addView(img,-1,-1);
+            covers.bind(img,p.avatarUrl);
+        }
+        return av;
+    }
     private void detail(JSONObject selected){
         int g=reset("detail");
+        String coverUrl=Covers.find(selected);
+        FrameLayout heroWrap=new FrameLayout(this);
+        heroWrap.setBackground(cardBox());
+        heroWrap.setClipToOutline(true);
+        if(!coverUrl.isEmpty()){
+            ImageView backdrop=new ImageView(this);
+            backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            backdrop.setAlpha(0.24f);
+            heroWrap.addView(backdrop,new FrameLayout.LayoutParams(-1,-1));
+            covers.bind(backdrop,coverUrl);
+            View scrim=new View(this);
+            scrim.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x660b111a,0xee101824}));
+            heroWrap.addView(scrim,new FrameLayout.LayoutParams(-1,-1));
+        }
         LinearLayout hero=new LinearLayout(this);
         hero.setOrientation(LinearLayout.HORIZONTAL);
         hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setBackground(cardBox());
         hero.setPadding(dp(14),dp(14),dp(14),dp(14));
         FrameLayout tile=new FrameLayout(this);
         tile.setBackground(box(MINT_BG,0xff1f5950,12));tile.setClipToOutline(true);
@@ -1271,7 +1319,7 @@ public final class MainActivity extends Activity {
         ImageView heroArt=new ImageView(this);
         heroArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         tile.addView(heroArt,-1,-1);
-        covers.bind(heroArt,Covers.find(selected));
+        covers.bind(heroArt,coverUrl);
         hero.addView(tile,dp(tv?132:96),dp(tv?96:72));
         LinearLayout meta=new LinearLayout(this);
         meta.setOrientation(LinearLayout.VERTICAL);
@@ -1281,18 +1329,15 @@ public final class MainActivity extends Activity {
         hTitle.setTypeface(Typeface.DEFAULT_BOLD);
         hTitle.setPadding(0,dp(4),0,dp(5));
         meta.addView(hTitle);
-        String store=field(selected,"store","platform","storeName","platformName");
-        for(String k:new String[]{"store","platform"})if(selected.optJSONObject(k)!=null){
-            store=field(selected.optJSONObject(k),"name","title","slug");
-            if(!store.isEmpty())break;
-        }
+        String store=gameStore(selected);
         meta.addView(badge(store.isEmpty()?"Boosteroid":store,MINT_BG,MINT),new LinearLayout.LayoutParams(-2,-2));
         status.setTextSize(12);status.setTextColor(SOFT);status.setPadding(0,dp(6),0,0);
         meta.addView(status);
         hero.addView(meta,new LinearLayout.LayoutParams(0,-2,1));
+        heroWrap.addView(hero,new FrameLayout.LayoutParams(-1,-2));
         LinearLayout.LayoutParams heroP=new LinearLayout.LayoutParams(-1,-2);
         heroP.bottomMargin=dp(10);
-        page.addView(hero,heroP);
+        page.addView(heroWrap,heroP);
 
         LinearLayout bar=row();
         long gid=id(selected);
@@ -1487,24 +1532,36 @@ public final class MainActivity extends Activity {
 
         if(cloud.signedIn()){
             LinearLayout profBar=row();
-            profBar.setBackground(box(CARD,BORDER,12));
-            profBar.setPadding(dp(10),dp(6),dp(10),dp(6));
+            profBar.setBackground(box(CARD,BORDER,14));
+            profBar.setPadding(dp(12),dp(10),dp(12),dp(10));
             profBar.setClickable(true);
             profBar.setFocusable(true);
             profBar.setOnClickListener(v->{settingsTab=4;settings();});
             Cloud.Profile p=accountProfile;
+            int avPx=dp(tv?48:44);
+            LinearLayout.LayoutParams avP=new LinearLayout.LayoutParams(avPx,avPx);
+            avP.rightMargin=dp(12);
+            profBar.addView(profileAvatarView(p,tv?48:44),avP);
+
+            LinearLayout infoCol=new LinearLayout(this);
+            infoCol.setOrientation(LinearLayout.VERTICAL);
             String who=p!=null && !p.displayName.isEmpty()?p.displayName:
                 (p!=null && !p.email.isEmpty()?p.email:"Boosteroid hesabı");
-            TextView whoView=text(who,13,INK);
+            TextView whoView=text(who,15,INK);
             whoView.setTypeface(Typeface.DEFAULT_BOLD);
             whoView.setSingleLine(true);
-            profBar.addView(whoView,new LinearLayout.LayoutParams(0,-2,1));
+            infoCol.addView(whoView);
+            if(p!=null && !p.email.isEmpty() && !p.email.equals(who)){
+                TextView mailView=text(p.email,12,MUTED);
+                mailView.setSingleLine(true);
+                infoCol.addView(mailView);
+            }
             String subTxt;int subBg,subFg;
             if(profileLoading || (p==null || !p.loaded)){
                 subTxt="Profil yükleniyor…";subBg=SIDEBAR;subFg=SOFT;
             }else if(Boolean.TRUE.equals(p.subscriptionActive)){
                 String st=p.subscriptionStatus.isEmpty()?"Aktif":p.subscriptionStatus;
-                subTxt=p.subscriptionPlan.isEmpty()?st:st+" • "+p.subscriptionPlan;
+                subTxt="● "+(p.subscriptionPlan.isEmpty()?st:st+" • "+p.subscriptionPlan);
                 subBg=MINT_BG;subFg=MINT;
             }else if(Boolean.FALSE.equals(p.subscriptionActive)){
                 subTxt=p.subscriptionStatus.isEmpty()?"Abonelik Yok":p.subscriptionStatus;
@@ -1512,9 +1569,17 @@ public final class MainActivity extends Activity {
             }else{
                 subTxt="Abonelik bilgisi yok";subBg=SIDEBAR;subFg=MUTED;
             }
-            profBar.addView(badge(subTxt,subBg,subFg),new LinearLayout.LayoutParams(-2,-2));
+            LinearLayout.LayoutParams subP=new LinearLayout.LayoutParams(-2,-2);
+            subP.topMargin=dp(4);
+            infoCol.addView(badge(subTxt,subBg,subFg),subP);
+            profBar.addView(infoCol,new LinearLayout.LayoutParams(0,-2,1));
+
+            TextView chev=text("›",20,MUTED);
+            chev.setPadding(dp(8),0,dp(2),0);
+            profBar.addView(chev,new LinearLayout.LayoutParams(-2,-2));
+
             LinearLayout.LayoutParams pbp=new LinearLayout.LayoutParams(-1,-2);
-            pbp.bottomMargin=dp(6);
+            pbp.bottomMargin=dp(8);
             page.addView(profBar,pbp);
         }
 
@@ -2218,18 +2283,20 @@ public final class MainActivity extends Activity {
                 badgeTxt="Bilinmiyor";badgeBg=SIDEBAR;badgeFg=MUTED;
             }
             LinearLayout bWrap=row();
-            bWrap.setPadding(dp(2),0,dp(2),dp(6));
+            bWrap.setPadding(dp(2),0,dp(2),dp(8));
+            int avSz=dp(44);
+            LinearLayout.LayoutParams avLp=new LinearLayout.LayoutParams(avSz,avSz);
+            avLp.rightMargin=dp(10);
+            bWrap.addView(profileAvatarView(p,44),avLp);
             bWrap.addView(badge(badgeTxt,badgeBg,badgeFg),new LinearLayout.LayoutParams(-2,-2));
             profCard.addView(bWrap);
             String userVal=p!=null && !p.displayName.isEmpty()?p.displayName:"—";
             String mailVal=p!=null && !p.email.isEmpty()?p.email:"—";
-            String countryVal=p!=null && !p.country.isEmpty()?p.country:"—";
             String statusVal=p!=null && !p.subscriptionStatus.isEmpty()?p.subscriptionStatus:badgeTxt;
             String planVal=p!=null && !p.subscriptionPlan.isEmpty()?p.subscriptionPlan:"—";
             String untilVal=p!=null && !p.subscriptionUntil.isEmpty()?p.subscriptionUntil:"—";
             String profInfo="• Kullanıcı: "+userVal+"\n"
                 +"• E-posta: "+mailVal+"\n"
-                +"• Bölge: "+countryVal+"\n"
                 +"• Abonelik: "+statusVal+"\n"
                 +"• Plan: "+planVal+"\n"
                 +"• Geçerlilik: "+untilVal;

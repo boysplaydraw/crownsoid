@@ -152,6 +152,18 @@ struct AccountView: View {
                     Text(p.initials)
                         .font(.system(size: 20, weight: .bold))
                         .foregroundColor(Theme.mint)
+                    if !p.avatarURL.isEmpty, let url = URL(string: p.avatarURL) {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(Theme.accentBorder, lineWidth: 1.5))
+                            }
+                        }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(p.displayTitle)
@@ -160,15 +172,6 @@ struct AccountView: View {
                     Text(p.email.isEmpty ? (app.profileLoading ? "Profil yükleniyor…" : "Boosteroid oturumu aktif") : p.email)
                         .font(.system(size: 14))
                         .foregroundColor(Theme.dim)
-                    if !p.country.isEmpty {
-                        Text(p.country)
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(Theme.sub)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(hex: 0x182435))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
                 }
                 Spacer()
             }

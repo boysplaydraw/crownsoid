@@ -2218,11 +2218,40 @@ impl State {
         }
 
         // Right column: Profile & Subscription card
-        rbox(right_x, 198, right_w, 520, 18, CARD, 255);
-        rborder(right_x, 198, right_w, 520, 18, BORDER, 255);
-        text(right_x + 32, 228, 28, true, right_w - 220, FG, "Hesap Profili");
+        rbox(right_x, 198, right_w, 500, 18, CARD, 255);
+        rborder(right_x, 198, right_w, 500, 18, BORDER, 255);
 
         let p = &self.profile;
+        let av_x = right_x + 32;
+        let av_y = 220;
+        let av_sz = 56;
+        let mut drew_avatar = false;
+        if !p.avatar_url.is_empty() {
+            if let Ok(c_url) = CString::new(p.avatar_url.as_str()) {
+                drew_avatar = unsafe { cover_draw(c_url.as_ptr().cast(), av_x, av_y, av_sz, av_sz, 28) } != 0;
+            }
+        }
+        if !drew_avatar {
+            rbox(av_x, av_y, av_sz, av_sz, 28, MINT_BG, 255);
+            rborder(av_x, av_y, av_sz, av_sz, 28, MINT, 180);
+            let who = if !p.display_name.is_empty() {
+                p.display_name.as_str()
+            } else if !p.email.is_empty() {
+                p.email.as_str()
+            } else {
+                "BH"
+            };
+            let init: String = who
+                .split_whitespace()
+                .filter_map(|w| w.chars().next())
+                .take(2)
+                .flat_map(char::to_uppercase)
+                .collect();
+            let av_txt = if init.is_empty() { "BH" } else { init.as_str() };
+            text_center(av_x + av_sz / 2, av_y + 15, 22, true, MINT, av_txt);
+        }
+        text(right_x + 104, 232, 28, true, right_w - 290, FG, "Hesap Profili");
+
         let (badge_txt, badge_bg, badge_fg) = if self.profile_fetching || !p.loaded {
             ("Yükleniyor…", CARD_HI, DIM)
         } else if p.subscription_active == Some(true) {
@@ -2233,21 +2262,20 @@ impl State {
             ("Bilinmiyor", CARD_HI, MUTED)
         };
         let bw = (text_px(18, true, badge_txt) + 34).max(118);
-        rbox(right_x + right_w - 32 - bw, 224, bw, 38, 10, badge_bg, 255);
-        rborder(right_x + right_w - 32 - bw, 224, bw, 38, 10, badge_fg, 190);
-        text_center(right_x + right_w - 32 - bw / 2, 232, 18, true, badge_fg, badge_txt);
+        rbox(right_x + right_w - 32 - bw, 228, bw, 38, 10, badge_bg, 255);
+        rborder(right_x + right_w - 32 - bw, 228, bw, 38, 10, badge_fg, 190);
+        text_center(right_x + right_w - 32 - bw / 2, 236, 18, true, badge_fg, badge_txt);
 
-        box_at(right_x + 32, 284, right_w - 64, 1, DIVIDER);
+        box_at(right_x + 32, 294, right_w - 64, 1, DIVIDER);
         let draw_row = |y: i32, lbl: &str, val: &str, val_color: u32| {
             text(right_x + 32, y, 21, false, 180, MUTED, lbl);
             text(right_x + 216, y, 22, true, right_w - 248, val_color, val);
         };
-        draw_row(312, "Kullanıcı", if p.display_name.is_empty() { "—" } else { &p.display_name }, FG);
-        draw_row(362, "E-posta", if p.email.is_empty() { "—" } else { &p.email }, FG);
-        draw_row(412, "Bölge", if p.country.is_empty() { "—" } else { &p.country }, FG);
+        draw_row(322, "Kullanıcı", if p.display_name.is_empty() { "—" } else { &p.display_name }, FG);
+        draw_row(372, "E-posta", if p.email.is_empty() { "—" } else { &p.email }, FG);
 
-        box_at(right_x + 32, 466, right_w - 64, 1, DIVIDER);
-        text(right_x + 32, 488, 18, true, 300, MINT, "ABONELİK");
+        box_at(right_x + 32, 428, right_w - 64, 1, DIVIDER);
+        text(right_x + 32, 450, 18, true, 300, MINT, "ABONELİK");
         let sub_status = if p.subscription_status.is_empty() { badge_txt } else { &p.subscription_status };
         let sub_color = if p.subscription_active == Some(true) { MINT } else if p.subscription_active == Some(false) { WARN } else { DIM };
         let plan_val = if !p.subscription_plan.is_empty() {
@@ -2261,10 +2289,10 @@ impl State {
         } else {
             "—"
         };
-        draw_row(528, "Durum", sub_status, sub_color);
-        draw_row(578, "Plan", plan_val, FG);
-        draw_row(628, "Geçerlilik", if p.subscription_until.is_empty() { "—" } else { &p.subscription_until }, FG);
-        text(right_x + 32, 678, 17, false, right_w - 64, MUTED, "Kare: Profil ve abonelik bilgilerini yenile");
+        draw_row(490, "Durum", sub_status, sub_color);
+        draw_row(540, "Plan", plan_val, FG);
+        draw_row(590, "Geçerlilik", if p.subscription_until.is_empty() { "—" } else { &p.subscription_until }, FG);
+        text(right_x + 32, 646, 17, false, right_w - 64, MUTED, "Kare: Profil ve abonelik bilgilerini yenile");
     }
 
     fn draw_library_grid(&self) {

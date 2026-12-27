@@ -235,6 +235,7 @@ final class Cloud {
         String displayName="";
         String email="";
         String country="";
+        String avatarUrl="";
         Boolean subscriptionActive;
         String subscriptionPlan="";
         String subscriptionStatus="";
@@ -461,6 +462,15 @@ final class Cloud {
                             "countryCode","country_code","region","locale"}){
                         String s=cleanText(o.opt(k),40);
                         if(!s.isEmpty()){country=s;break;}
+                    }
+                }
+                if(avatarUrl.isEmpty()){
+                    for(String k:new String[]{"avatar","avatarUrl","avatar_url",
+                            "photo","photoUrl","photo_url","picture","pictureUrl","picture_url",
+                            "profileImage","profile_image","profilePicture","profile_picture",
+                            "image","imageUrl","image_url"}){
+                        String u=Covers.validUrl(o.opt(k));
+                        if(!u.isEmpty()){avatarUrl=u;break;}
                     }
                 }
                 mergeSubscriptionObj(o);
