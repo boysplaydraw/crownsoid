@@ -1485,14 +1485,14 @@ public final class MainActivity extends Activity {
     private String appVersionName(){
         try{
             String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-            return v!=null && !v.isEmpty()?v:"0.1.15-android.12";
-        }catch(Exception e){return "0.1.15-android.12";}
+            return v!=null && !v.isEmpty()?v:"0.1.21-android.18";
+        }catch(Exception e){return "0.1.21-android.18";}
     }
     private int appVersionCode(){
         try{
             android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
             return (int)info.getLongVersionCode();
-        }catch(Exception e){return 11;}
+        }catch(Exception e){return 18;}
     }
     private String currentDiagnostics(String userNote){
         int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
