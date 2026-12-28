@@ -9,6 +9,7 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import okhttp3.*;
 import org.json.*;
 
@@ -186,7 +187,7 @@ final class Cloud {
         catch(Exception ex){return 0;}
     }
     static String title(Object g){return field(g,"name","title","displayName");}
-    List<JSONObject> library(int tab) throws Exception {
+    List<JSONObject> library(int tab,Consumer<List<JSONObject>> onFirstPage) throws Exception {
         if(tab!=1 && ids[tab]==0){
             JSONArray list=array(get(APPS+"/collections"));
             if(list!=null)for(int i=0;i<list.length();i++){
@@ -200,10 +201,14 @@ final class Cloud {
             if(ids[tab]<=0)throw new Problem("Koleksiyon bulunamadı.");
         }
         String url=APPS+(tab==1?"/installed?":"?collection="+ids[tab]+"&");
+        return readLibrary(page->array(get(url+"page="+page+"&paginate=50")),onFirstPage);
+    }
+    interface LibraryPage {JSONArray load(int page) throws Exception;}
+    static List<JSONObject> readLibrary(LibraryPage pages,Consumer<List<JSONObject>> onFirstPage) throws Exception {
         Map<Long,JSONObject> results=new LinkedHashMap<>();
         for(int page=1;page<=200;page++){
             if(Thread.interrupted())throw new InterruptedException();
-            JSONArray a=array(get(url+"page="+page+"&paginate=50"));
+            JSONArray a=pages.load(page);
             if(a==null)throw new Problem("Kütüphane yanıtı okunamadı.");
             int before=results.size();
             for(int i=0;i<a.length();i++){
@@ -226,6 +231,7 @@ final class Cloud {
                 if(id(g)>0 && !title(g).isEmpty())results.put(id(g),g);
             }
             if(a.length()<50 || results.size()==before)break;
+            if(page==1 && onFirstPage!=null)onFirstPage.accept(new ArrayList<>(results.values()));
         }
         return new ArrayList<>(results.values());
     }

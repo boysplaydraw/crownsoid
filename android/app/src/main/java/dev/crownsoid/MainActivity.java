@@ -34,7 +34,7 @@ public final class MainActivity extends Activity {
         AUDIO_PCT={100,150,200,300},KB_LANG_WIN={1033,1055,1031},
         TOUCH_MODE_VALUES={0,2},TOUCH_ALPHAS={40,65,85,100},CONTROL_SCALES={85,100,115};
     private static final String[] CODECS={"H264","AV1","H265"},DECODERS={"Otomatik","Yazılım"},TABS={"Library","My Library","Install","Ayarlar"},
-        SETTINGS_TABS={"Yayın","Kontrol","Arayüz","Tanılama","Hakkında"},SCALING_MODES={"Sığdır","Doldur"},
+        SCALING_MODES={"Sığdır","Doldur"},
         HUD_POSITIONS={"Sağ üst","Sol üst","Sağ alt","Sol alt"},HUD_SIZES={"Küçük","Normal","Büyük"},
         HUD_STYLES={"Ayrıntılı","Tek satır"},ICE_MODES={"Otomatik","TURN Röle"},
         KB_LANG_NAMES={"EN-US","Türkçe Q","Deutsch"},KB_LANG_CODES={"en","tr","de"},
@@ -46,9 +46,16 @@ public final class MainActivity extends Activity {
     private final ExecutorService network=Executors.newSingleThreadExecutor();
     private final ExecutorService speedExecutor=Executors.newSingleThreadExecutor();
     private final Map<Integer,List<JSONObject>> cache=new HashMap<>();
+    private final Set<Integer> partialLibraries=new HashSet<>();
     private final int[] positions=new int[3];
     private volatile int generation;
-    private int tab,settingsTab,sortMode;
+    enum SettingsTab {
+        STREAM("Yayın"), CONTROL("Kontrol"), INTERFACE("Arayüz"), DIAGNOSTICS("Tanılama"), ABOUT("Hakkında");
+        final String label;
+        SettingsTab(String label){this.label=label;}
+    }
+    private SettingsTab settingsTab=SettingsTab.STREAM;
+    private int tab,sortMode;
     private boolean favOnly;
     private long streamStartMs;
     private String search="",lastError="",lastHudRaw="Performans verileri bekleniyor…";
@@ -66,6 +73,8 @@ public final class MainActivity extends Activity {
     private String updateStatus="";
     private boolean updateChecking,updateDownloading,startupUpdateChecked;
     private int updateProgress;
+    private Runnable refreshUpdateUi;
+    private Button updateAction;
     private java.io.File pendingUpdateFile;
     private Launch.Active activeGame;
     private Button resumeGame;
@@ -187,20 +196,20 @@ public final class MainActivity extends Activity {
     private AlertDialog authPrompt;
     private void signOut(){
         if(launch!=null)releaseGame();
-        cloud.logout();accountProfile=null;profileLoading=false;activeGame=null;cache.clear();search="";Arrays.fill(positions,0);tab=0;login();
+        cloud.logout();accountProfile=null;profileLoading=false;activeGame=null;cache.clear();partialLibraries.clear();search="";Arrays.fill(positions,0);tab=0;login();
     }
     private void fetchAccountProfile(boolean force){
         if(!cloud.signedIn())return;
         if(!force && (profileLoading || (accountProfile!=null && accountProfile.loaded)))return;
         profileLoading=true;
-        if("settings".equals(screen) && settingsTab==4)settings();
+        if("settings".equals(screen) && settingsTab==SettingsTab.ABOUT)settings();
         profileExecutor.execute(()->{
             Cloud.Profile loaded=cloud.fetchProfile();
             ui.post(()->{
                 if(isDestroyed())return;
                 accountProfile=loaded;
                 profileLoading=false;
-                if("settings".equals(screen))settings();
+                if("settings".equals(screen))settings(updateAction!=null && uiFocus==updateAction);
             });
         });
     }
@@ -529,6 +538,8 @@ public final class MainActivity extends Activity {
     }
     private int reset(String name){
         generation++;
+        refreshUpdateUi=null;
+        updateAction=null;
         if(task!=null)task.cancel(true);
         modalReturnFocus=null;
         closeSignIn();closeModal();approvalLayout=null;
@@ -759,18 +770,7 @@ public final class MainActivity extends Activity {
             if(prefs.getBoolean("auto_update",true))checkForUpdates(true);
         }
         fetchAccountProfile(false);
-        if(availableUpdate!=null){
-            LinearLayout updBar=row();
-            updBar.setBackground(box(MINT_BG,MINT,12));
-            updBar.setPadding(dp(10),dp(6),dp(8),dp(6));
-            TextView updTxt=text("Yeni sürüm hazır: "+availableUpdate.tag,13,MINT);
-            updTxt.setTypeface(Typeface.DEFAULT_BOLD);
-            updBar.addView(updTxt,new LinearLayout.LayoutParams(0,-2,1));
-            updBar.addView(primaryButton("Güncelle",()->{settingsTab=3;settings();}),new LinearLayout.LayoutParams(-2,-2));
-            LinearLayout.LayoutParams ubp=new LinearLayout.LayoutParams(-1,-2);
-            ubp.bottomMargin=dp(6);
-            page.addView(updBar,ubp);
-        }
+        addUpdateBanner();
         LinearLayout searchBar=row();
         searchBar.setBackground(box(CARD,BORDER,10));
         searchBar.setPadding(dp(8),dp(2),dp(4),dp(2));
@@ -826,6 +826,7 @@ public final class MainActivity extends Activity {
             styleChip(favChip,favOnly);
             if(cache.containsKey(tab))show(cache.get(tab),false);
         });
+        sortChip.setPadding(dp(3),dp(4),dp(3),dp(4));
         cell(filterRow,sortChip);
         cell(filterRow,filterChip);
         cell(filterRow,favChip);
@@ -856,6 +857,25 @@ public final class MainActivity extends Activity {
         if(!isStopped)refreshActive(g);
         sync(g,tab,focusList);
     }
+    private void addUpdateBanner(){
+        LinearLayout banner=row();
+        banner.setBackground(box(MINT_BG,MINT,12));
+        banner.setPadding(dp(10),dp(6),dp(8),dp(6));
+        TextView label=text("",13,MINT);
+        label.setTypeface(Typeface.DEFAULT_BOLD);
+        banner.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+        banner.addView(primaryButton("Güncelle",()->settings(true)),new LinearLayout.LayoutParams(-2,-2));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.bottomMargin=dp(6);
+        page.addView(banner,lp);
+        // Showing the banner must not cancel and restart the library sync.
+        refreshUpdateUi=()->{
+            banner.setVisibility(availableUpdate==null?View.GONE:View.VISIBLE);
+            if(availableUpdate!=null)label.setText(updateDownloading?
+                "İndiriliyor… %"+updateProgress:"Yeni sürüm hazır: "+availableUpdate.tag);
+        };
+        refreshUpdateUi.run();
+    }
     private void refreshActive(int g){
         network.execute(()->{
             if(g!=generation)return;
@@ -876,11 +896,17 @@ public final class MainActivity extends Activity {
         if(g!=generation)return;
         if(isStopped){ui.postDelayed(()->sync(g,active,focusList),15000);return;}
         if(list.getCount()==0)status.setText("Kütüphane eşitleniyor…");
+        boolean coldStart=!cache.containsKey(active);
         task=network.submit(()->{
             try{
-                List<JSONObject> games=cloud.library(active);
+                List<JSONObject> games=cloud.library(active,coldStart?first->later(g,()->{
+                    partialLibraries.add(active);
+                    cache.put(active,first);
+                    show(first,!queryFocused() && focusList);
+                }):null);
                 later(g,()->{
                     remember();
+                    partialLibraries.remove(active);
                     cache.put(active,games);
                     updateResume();
                     show(games,!queryFocused() && (focusList || list.hasFocus()));
@@ -1177,7 +1203,8 @@ public final class MainActivity extends Activity {
         if(favOnly)games=filterFavorites(games,favorites());
         String term=normalizeTitle(search);
         boolean filtered=!term.isEmpty() || !storeFilters.isEmpty() || favOnly;
-        status.setText(games.isEmpty() && filtered?"Oyun bulunamadı":
+        status.setText(partialLibraries.contains(tab)?"Kütüphane eşitleniyor…  •  "+games.size()+" oyun":
+            games.isEmpty() && filtered?"Oyun bulunamadı":
             (tab==2?"Install & Play":TABS[tab])+"   /   "+games.size()+(storeFilters.isEmpty() && !favOnly?"":" / "+source.size())+" oyun");
         list.setAdapter(new ArrayAdapter<JSONObject>(this,android.R.layout.simple_list_item_1,games){
             public View getView(int pos,View old,ViewGroup parent){
@@ -1389,9 +1416,11 @@ public final class MainActivity extends Activity {
             try{
                 JSONObject game=game(cloud.get(APPS+"/"+id(selected)));
                 later(g,()->{
-                    if(!Covers.find(game).isEmpty())covers.bind(heroArt,Covers.find(game));
+                    if(coverUrl.isEmpty())covers.bind(heroArt,Covers.find(game));
                     String pub=field(game,"publisher","developer");
                     String genre=field(game,"genre","category");
+                    if(pub.equalsIgnoreCase(store))pub="";
+                    if(genre.equalsIgnoreCase(store))genre="";
                     status.setText(pub.isEmpty()?genre:genre.isEmpty()?pub:pub+"   •   "+genre);
                     String desc=field(game,"description","shortDescription","summary");
                     info.setText(desc.isEmpty()?"Bu oyun için açıklama bulunamadı.":android.text.Html.fromHtml(desc,0));
@@ -1520,9 +1549,12 @@ public final class MainActivity extends Activity {
         return report;
     }
     private void settings(){
+        settings(false);
+    }
+    private void settings(boolean openUpdates){
         if(!"settings".equals(screen))remember();
         reset("settings");
-        settingsTab=clampIndex(settingsTab,SETTINGS_TABS.length,0);
+        if(openUpdates)settingsTab=SettingsTab.ABOUT;
 
         LinearLayout header=row();
         header.setBackground(box(SIDEBAR,BORDER,12));
@@ -1544,7 +1576,7 @@ public final class MainActivity extends Activity {
             profBar.setPadding(dp(12),dp(10),dp(12),dp(10));
             profBar.setClickable(true);
             profBar.setFocusable(true);
-            profBar.setOnClickListener(v->{settingsTab=4;settings();});
+            profBar.setOnClickListener(v->{settingsTab=SettingsTab.ABOUT;settings();});
             Cloud.Profile p=accountProfile;
             int avPx=dp(tv?48:44);
             LinearLayout.LayoutParams avP=new LinearLayout.LayoutParams(avPx,avPx);
@@ -1595,18 +1627,25 @@ public final class MainActivity extends Activity {
         tabBar.setBackground(box(SIDEBAR,BORDER,12));
         tabBar.setPadding(dp(4),dp(4),dp(4),dp(4));
         Button activeTabBtn=null;
-        for(int i=0;i<SETTINGS_TABS.length;i++){
-            int idx=i;
-            boolean active=settingsTab==i;
-            Button b=chipButton(SETTINGS_TABS[i],active,()->{
-                if(settingsTab!=idx){settingsTab=idx;settings();}
+        for(SettingsTab section:SettingsTab.values()){
+            boolean active=settingsTab==section;
+            Button b=chipButton(section.label,active,()->{
+                if(settingsTab!=section){settingsTab=section;settings();}
             });
-            cell(tabBar,b);
+            b.setSingleLine();
+            b.setPadding(dp(6),dp(4),dp(6),dp(4));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2,1);
+            lp.setMargins(dp(2),dp(2),dp(2),dp(2));
+            tabBar.addView(b,lp);
             if(active)activeTabBtn=b;
         }
+        HorizontalScrollView tabs=new HorizontalScrollView(this);
+        tabs.setFillViewport(true);
+        tabs.setHorizontalScrollBarEnabled(false);
+        tabs.addView(tabBar);
         LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(-1,-2);
         tp.bottomMargin=dp(8);
-        page.addView(tabBar,tp);
+        page.addView(tabs,tp);
 
         ScrollView scroll=new ScrollView(this);
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
@@ -1615,14 +1654,17 @@ public final class MainActivity extends Activity {
         scroll.addView(panel);
 
         switch(settingsTab){
-            case 1:buildControlSettings(panel);break;
-            case 2:buildInterfaceSettings(panel);break;
-            case 3:buildDiagnosticsSettings(panel);break;
-            case 4:buildAboutSettings(panel);break;
-            default:buildStreamSettings(panel);break;
+            case CONTROL:buildControlSettings(panel);break;
+            case INTERFACE:buildInterfaceSettings(panel);break;
+            case DIAGNOSTICS:buildDiagnosticsSettings(panel);break;
+            case ABOUT:buildAboutSettings(panel,scroll,openUpdates);break;
+            case STREAM:buildStreamSettings(panel);break;
         }
-        if(activeTabBtn!=null)activeTabBtn.requestFocus();
-        else backBtn.requestFocus();
+        Button active=activeTabBtn;
+        if(active!=null){
+            active.requestFocus();
+            tabs.post(()->tabs.scrollTo(Math.max(0,active.getRight()+dp(6)-tabs.getWidth()),0));
+        }else backBtn.requestFocus();
     }
     private void buildStreamSettings(LinearLayout panel){
         // 1. Çözünürlük (seçim menüsüyle)
@@ -1950,7 +1992,7 @@ public final class MainActivity extends Activity {
         if(speedRunning)return;
         speedRunning=true;
         speedStatus="";
-        if("settings".equals(screen) && settingsTab==0)settings();
+        if("settings".equals(screen) && settingsTab==SettingsTab.STREAM)settings();
         speedExecutor.execute(()->{
             try{
                 SpeedTest.Report report=SpeedTest.run(cloud);
@@ -1959,14 +2001,14 @@ public final class MainActivity extends Activity {
                     speedRunning=false;
                     speedReport=report;
                     speedStatus=report.best==null?"Boosteroid sunucularına ulaşılamadı.":"";
-                    if("settings".equals(screen) && settingsTab==0)settings();
+                    if("settings".equals(screen) && settingsTab==SettingsTab.STREAM)settings();
                 });
             }catch(Exception e){
                 ui.post(()->{
                     if(isDestroyed())return;
                     speedRunning=false;
                     speedStatus="Hız testi başarısız oldu.";
-                    if("settings".equals(screen) && settingsTab==0)settings();
+                    if("settings".equals(screen) && settingsTab==SettingsTab.STREAM)settings();
                 });
             }
         });
@@ -2258,7 +2300,7 @@ public final class MainActivity extends Activity {
         }));
         panel.addView(actions,cardMargin());
     }
-    private void buildAboutSettings(LinearLayout panel){
+    private void buildAboutSettings(LinearLayout panel,ScrollView scroll,boolean openUpdates){
         LinearLayout brandCard=settingCard(null);
         brandCard.addView(brandRow(28,22));
         LinearLayout eye=eyebrow("AÇIK KAYNAK İSTEMCİ");
@@ -2322,24 +2364,42 @@ public final class MainActivity extends Activity {
 
         // Güncelleme (GitHub)
         LinearLayout updCard=settingCard("Güncelleme (GitHub)");
-        String stMsg;
-        if(updateDownloading)stMsg="İndiriliyor… %"+updateProgress;
-        else if(updateChecking)stMsg="GitHub üzerinden güncelleme denetleniyor…";
-        else if(!updateStatus.isEmpty())stMsg=updateStatus;
-        else if(availableUpdate!=null)stMsg="Yeni sürüm hazır: "+availableUpdate.tag;
-        else stMsg="Mevcut sürüm: v"+appVersionName();
-        int stColor=availableUpdate!=null || updateDownloading?MINT:SOFT;
-        TextView updStatusView=text(stMsg,13,stColor);
+        TextView updStatusView=text("",13,availableUpdate!=null?MINT:SOFT);
         updStatusView.setPadding(dp(2),0,dp(2),dp(6));
         updCard.addView(updStatusView);
-        if(updateDownloading){
-            ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-            bar.setMax(100);bar.setProgress(updateProgress);
-            bar.getProgressDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
-            LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(8));
-            bp.bottomMargin=dp(8);
-            updCard.addView(bar,bp);
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        bar.getProgressDrawable().setColorFilter(MINT,PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(8));
+        bp.bottomMargin=dp(8);
+        updCard.addView(bar,bp);
+        LinearLayout updActions=row();
+        Updater.ReleaseInfo rel=availableUpdate;
+        Button installButton=rel==null?null:primaryButton("İndir ve kur",()->startApkUpdate(rel));
+        if(installButton!=null){
+            cell(updActions,installButton);
+            cell(updActions,button("Sürüm sayfası",()->openUrl(rel.htmlUrl)));
         }
+        Button check=button("Güncellemeleri denetle",()->checkForUpdates(false));
+        updateAction=installButton!=null?installButton:check;
+        cell(updActions,check);
+        updCard.addView(updActions);
+        // Keep the current scroll position and gamepad focus during downloads.
+        refreshUpdateUi=()->{
+            updStatusView.setText(updateDownloading?"İndiriliyor… %"+updateProgress:
+                updateChecking?"GitHub üzerinden güncelleme denetleniyor…":
+                !updateStatus.isEmpty()?updateStatus:"Mevcut sürüm: v"+appVersionName());
+            bar.setVisibility(updateDownloading?View.VISIBLE:View.GONE);
+            bar.setProgress(updateProgress);
+            boolean idle=!updateChecking && !updateDownloading;
+            check.setEnabled(idle);
+            check.setText(updateChecking?"Denetleniyor…":"Güncellemeleri denetle");
+            if(installButton!=null){
+                installButton.setEnabled(idle);
+                installButton.setText(updateDownloading?"İndiriliyor…":"İndir ve kur");
+            }
+        };
+        refreshUpdateUi.run();
         if(availableUpdate!=null && availableUpdate.notes!=null && !availableUpdate.notes.isEmpty()){
             TextView chHeader=text("Bu güncellemede değişenler ("+availableUpdate.tag+"):",12,MINT);
             chHeader.setPadding(dp(2),dp(2),dp(2),dp(2));
@@ -2349,19 +2409,15 @@ public final class MainActivity extends Activity {
             chBody.setPadding(dp(2),0,dp(2),dp(8));
             updCard.addView(chBody);
         }
-        LinearLayout updActions=row();
-        if(availableUpdate!=null){
-            Updater.ReleaseInfo rel=availableUpdate;
-            cell(updActions,primaryButton(updateDownloading?"İndiriliyor…":"İndir ve kur",()->{
-                if(!updateDownloading)startApkUpdate(rel);
-            }));
-            cell(updActions,button("Sürüm sayfası",()->openUrl(rel.htmlUrl)));
-        }
-        cell(updActions,button(updateChecking?"Denetleniyor…":"Güncellemeleri denetle",()->{
-            if(!updateChecking && !updateDownloading)checkForUpdates(false);
-        }));
-        updCard.addView(updActions);
         panel.addView(updCard,cardMargin());
+        if(openUpdates){
+            Button target=updateAction;
+            scroll.post(()->{
+                if(updateAction!=target)return;
+                if(updCard.getHeight()<=scroll.getHeight())scroll.scrollTo(0,updCard.getTop());
+                setUiFocus(target);
+            });
+        }
 
         LinearLayout linksCard=settingCard("Bağlantılar");
         LinearLayout linksRow=row();
@@ -2413,8 +2469,7 @@ public final class MainActivity extends Activity {
     private void checkForUpdates(boolean silent){
         if(updateChecking || updateDownloading)return;
         updateChecking=true;
-        if(!silent)updateStatus="GitHub üzerinden güncelleme denetleniyor…";
-        if(!silent && "settings".equals(screen) && settingsTab==4)settings();
+        if(refreshUpdateUi!=null)refreshUpdateUi.run();
         String ver=appVersionName();
         updateExecutor.execute(()->{
             try{
@@ -2426,30 +2481,30 @@ public final class MainActivity extends Activity {
                     availableUpdate=found;
                     if(!result.changelog.isEmpty())releaseChangelog=result.changelog;
                     updateStatus=found!=null?"Yeni sürüm hazır: "+found.tag:"Güncel sürümdesiniz (v"+ver+")";
-                    if("settings".equals(screen) && settingsTab==4)settings();
-                    else if("library".equals(screen) && found!=null)library(false);
+                    if("settings".equals(screen) && settingsTab==SettingsTab.ABOUT)settings(!silent);
+                    else if(refreshUpdateUi!=null)refreshUpdateUi.run();
                 });
             }catch(Exception e){
                 ui.post(()->{
                     if(isDestroyed())return;
                     updateChecking=false;
                     if(!silent)updateStatus="Güncelleme denetlenemedi ("+e.getClass().getSimpleName()+")";
-                    if(!silent && "settings".equals(screen) && settingsTab==4)settings();
+                    if(refreshUpdateUi!=null)refreshUpdateUi.run();
                 });
             }
         });
     }
     private void startApkUpdate(Updater.ReleaseInfo info){
-        if(updateDownloading || info==null)return;
-        updateDownloading=true;updateProgress=0;updateStatus="İndiriliyor… %0";
-        if("settings".equals(screen) && settingsTab==3)settings();
+        if(updateChecking || updateDownloading || info==null)return;
+        updateDownloading=true;updateProgress=0;
+        if(refreshUpdateUi!=null)refreshUpdateUi.run();
         String ver=appVersionName();
         updateExecutor.execute(()->{
             try{
                 java.io.File apk=Updater.download(getApplicationContext(),info,ver,pct->ui.post(()->{
                     if(isDestroyed() || pct==updateProgress)return;
                     updateProgress=pct;
-                    if("settings".equals(screen) && settingsTab==3 && pct%5==0)settings();
+                    if(refreshUpdateUi!=null)refreshUpdateUi.run();
                 }));
                 ui.post(()->{
                     if(isDestroyed())return;
@@ -2457,7 +2512,7 @@ public final class MainActivity extends Activity {
                     updateProgress=100;
                     pendingUpdateFile=apk;
                     updateStatus="İndirme tamamlandı. Kurulum açılıyor…";
-                    if("settings".equals(screen) && settingsTab==3)settings();
+                    if(refreshUpdateUi!=null)refreshUpdateUi.run();
                     installDownloadedApk(apk,info);
                 });
             }catch(Exception e){
@@ -2465,7 +2520,7 @@ public final class MainActivity extends Activity {
                     if(isDestroyed())return;
                     updateDownloading=false;
                     updateStatus="İndirme başarısız: "+(e.getMessage()!=null?e.getMessage():e.getClass().getSimpleName());
-                    if("settings".equals(screen) && settingsTab==3)settings();
+                    if(refreshUpdateUi!=null)refreshUpdateUi.run();
                 });
             }
         });
@@ -2483,10 +2538,14 @@ public final class MainActivity extends Activity {
             return;
         }
         try{
-            Intent install=new Intent(Intent.ACTION_VIEW);
+            Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE);
             install.setDataAndType(ApkFileProvider.updateUri(this),"application/vnd.android.package-archive");
             install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(install);
+            try{
+                startActivity(install);
+            }catch(ActivityNotFoundException | SecurityException unsupported){
+                startActivity(install.setAction(Intent.ACTION_VIEW));
+            }
             pendingUpdateFile=null;
         }catch(ActivityNotFoundException | SecurityException e){
             Toast.makeText(this,"Kurulum açılamadı, tarayıcıdan indir.",Toast.LENGTH_SHORT).show();
@@ -3384,7 +3443,7 @@ public final class MainActivity extends Activity {
             if(k==KeyEvent.KEYCODE_BUTTON_L1 && e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
                 if("library".equals(screen) && tab>0){remember();tab--;library(true);return true;}
                 if("settings".equals(screen)){
-                    if(settingsTab>0){settingsTab--;settings();}
+                    if(settingsTab.ordinal()>0){settingsTab=SettingsTab.values()[settingsTab.ordinal()-1];settings();}
                     else library(false);
                     return true;
                 }
@@ -3395,8 +3454,8 @@ public final class MainActivity extends Activity {
                     if(tab<2){tab++;library(true);}else settings();
                     return true;
                 }
-                if("settings".equals(screen) && settingsTab<SETTINGS_TABS.length-1){
-                    settingsTab++;settings();return true;
+                if("settings".equals(screen) && settingsTab.ordinal()+1<SettingsTab.values().length){
+                    settingsTab=SettingsTab.values()[settingsTab.ordinal()+1];settings();return true;
                 }
             }
         }

@@ -503,6 +503,24 @@ public class ProtocolTest {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Updater.sha256Hex("abc".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
+    @Test public void libraryPreviewsFirstPageBeforeLoadingTheRest() throws Exception {
+        JSONArray first=new JSONArray();
+        for(int i=1;i<=50;i++)first.put(obj("id",i,"name","Game "+i));
+        JSONArray last=new JSONArray().put(obj("id",50,"name","Updated")).put(obj("id",51,"name","Last"));
+        java.util.List<java.util.List<org.json.JSONObject>> previews=new java.util.ArrayList<>();
+        java.util.List<org.json.JSONObject> all=readLibrary(page->{
+            if(page==1)return first;
+            assertEquals(2,page);
+            assertEquals(1,previews.size());
+            return last;
+        },previews::add);
+        assertEquals(50,previews.get(0).size());
+        assertEquals("Game 50",title(previews.get(0).get(49)));
+        assertEquals(51,all.size());
+        assertEquals("Updated",title(all.get(49)));
+        assertEquals(2,readLibrary(page->last,previews::add).size());
+        assertEquals(1,previews.size());
+    }
     @Test public void sortFilterGamesWorks(){
         java.util.List<org.json.JSONObject> src=java.util.Arrays.asList(
             obj("name","Zelda","store","Epic"),

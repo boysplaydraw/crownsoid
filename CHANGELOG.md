@@ -2,6 +2,12 @@
 
 Bu dosya Crownsoid'in tüm sürümlerindeki önemli değişiklikleri özetler. PS4, Android ve Windows istemcileri ayrıca **Ayarlar → Hakkında** bölümünde ve yeni güncelleme bildirimi ekranında doğrudan GitHub Releases üzerinden canlı değişiklik günlüğünü gösterir.
 
+## v0.1.21-android.20 (2026-12-28)
+- Kütüphanedeki **Güncelle** düğmesi artık **Hakkında** sekmesindeki **İndir ve kur** düğmesine gider. İndirme yüzdesi ve hata mesajları aynı kartta görünür.
+- Kurulum için önce Android paket yükleyicisi çağrılır. Güncelleme bildirimi kütüphane eşitlemesini yeniden başlatmaz.
+- İlk 50 oyun hazır olduğunda liste açılır. Kalan oyunlar arka planda yüklenir.
+- Dar ekranlarda ayar sekmeleri tek satırda kaydırılabilir. Oyun detayları yüklenince kütüphanedeki kapak korunur ve mağaza adı tekrarlanmaz.
+
 ## v0.1.21 (2026-12-26)
 - **Linux gömülü medya bağımlılıkları**: Tüm Linux paketleri (`AppImage`, `.deb`, `.rpm`, `.flatpak`) artık `libdatachannel v0.25.0` ve minimal LGPL **FFmpeg 7.1.1** (statik `dav1d 1.5.1`: `h264`, `hevc`, `opus`, `libdav1d`, `mjpeg`, `webp`, `png`, `bmp`, `gif`) kütüphanelerini `$ORIGIN` RPATH ile doğrudan paket içinde barındırır; hem canlı yayın hem kapak görselleri ek kurulum olmadan çalışır.
 - **Linux şifreli yerel oturum kasası yedeği**: `secret-tool` bulunmayan/çalışmayan ortamlarda (ör. KDE Plasma) oturum ve devam kaydı `$XDG_CONFIG_HOME/Crownsoid/` altında `0600` izinli, SHA-256 CTR + HMAC-SHA-256 ile şifreli yerel kasaya kaydedilir.
