@@ -1291,22 +1291,30 @@ public final class MainActivity extends Activity {
         FrameLayout heroWrap=new FrameLayout(this);
         heroWrap.setBackground(cardBox());
         heroWrap.setClipToOutline(true);
+        LinearLayout hero=new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(14),dp(14),dp(14),dp(14));
         if(!coverUrl.isEmpty()){
             ImageView backdrop=new ImageView(this);
             backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
             backdrop.setAlpha(0.24f);
-            heroWrap.addView(backdrop,new FrameLayout.LayoutParams(-1,-1));
+            heroWrap.addView(backdrop,new FrameLayout.LayoutParams(-1,0));
             covers.bind(backdrop,coverUrl);
             View scrim=new View(this);
             scrim.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x660b111a,0xee101824}));
-            heroWrap.addView(scrim,new FrameLayout.LayoutParams(-1,-1));
+            heroWrap.addView(scrim,new FrameLayout.LayoutParams(-1,0));
+            hero.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or2,ob)->{
+                int h=b-t;
+                if(h>0 && backdrop.getLayoutParams().height!=h){
+                    backdrop.getLayoutParams().height=h;
+                    scrim.getLayoutParams().height=h;
+                    backdrop.post(()->{backdrop.requestLayout();scrim.requestLayout();});
+                }
+            });
         }
-        LinearLayout hero=new LinearLayout(this);
-        hero.setOrientation(LinearLayout.HORIZONTAL);
-        hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(14),dp(14),dp(14),dp(14));
         FrameLayout tile=new FrameLayout(this);
         tile.setBackground(box(MINT_BG,0xff1f5950,12));tile.setClipToOutline(true);
         TextView initialsView=text("",26,MINT);
@@ -1485,14 +1493,14 @@ public final class MainActivity extends Activity {
     private String appVersionName(){
         try{
             String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-            return v!=null && !v.isEmpty()?v:"0.1.21-android.18";
-        }catch(Exception e){return "0.1.21-android.18";}
+            return v!=null && !v.isEmpty()?v:"0.1.21-android.19";
+        }catch(Exception e){return "0.1.21-android.19";}
     }
     private int appVersionCode(){
         try{
             android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);
             return (int)info.getLongVersionCode();
-        }catch(Exception e){return 18;}
+        }catch(Exception e){return 19;}
     }
     private String currentDiagnostics(String userNote){
         int resIdx=clampIndex(pref("res",1),HEIGHT.length,1);
